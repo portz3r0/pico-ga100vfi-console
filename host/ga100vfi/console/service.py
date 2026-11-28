@@ -4043,16 +4043,20 @@ def inforom_backup_api(body=None):
 
 def _patch_inforom_script():
     """Locate gpu-unlock's patch_inforom.py: explicit CFG path wins, then
-    the sibling gpu-unlock checkout next to the console tree's owner home
-    (bench-host layout: ~/nvidia/gpu-unlock/tools/patch_inforom.py), then
-    <rom_dir>/gpu-unlock/tools. Returns the path or None."""
+    the VENDORED copy shipped with the console (host/tools/
+    patch_inforom.py — upstream 3.0.0-beta + 0x20B5 added to
+    SUPPORTED_DEVICES line 34, Zagitta's required A100 modification),
+    then a sibling gpu-unlock checkout (bench-host layout: ~/nvidia/gpu-unlock/
+    tools/), then <rom_dir>/gpu-unlock/tools. Returns the path or None."""
     cands = []
     if CFG.get("patch_inforom_path"):
         cands.append(os.path.expanduser(CFG["patch_inforom_path"]))
+    here = os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))              # host/
+    cands.append(os.path.join(here, "tools", "patch_inforom.py"))
     try:
         import pwd
-        tree = os.path.dirname(os.path.dirname(
-            os.path.dirname(os.path.abspath(__file__))))          # host/
+        tree = here
         home = pwd.getpwuid(os.stat(tree).st_uid).pw_dir
     except Exception:
         home = os.path.expanduser("~")

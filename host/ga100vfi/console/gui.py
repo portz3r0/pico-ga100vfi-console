@@ -2632,7 +2632,7 @@ LIVEBOOT = r"""
         <label class="checkline" title="apply the proven 2-byte identity patch to a COPY when the image device-id disagrees with the card">patch ids on mismatch</label>
         <input type="checkbox" id="ir-patchids">
         <button class="btn danger" id="ir-flash" disabled>⚡ Flash selected InfoROM</button>
-        <button class="btn" id="ir-ecc" title="gpu-unlock patch_inforom.py apply --enable-ecc: dry-run first, then flash; asks for a backup dir">🔐 Patch InfoROM (ECC)</button>
+        <button class="btn" id="ir-ecc" title="patch_inforom.py apply --enable-ecc (vendored, 0x20B5-patched): dry-run first, then flash; asks for a backup dir">🔐 InfoROM patch for ECC</button>
         <button class="btn" id="ir-refresh" title="re-read driver state, nvflash, backups, card ids">⟳</button>
       </div>
       <div class="note" id="ir-backupinfo" style="margin-top:6px"></div>
