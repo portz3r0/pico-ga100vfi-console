@@ -51,10 +51,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ga100vfi.advanced_unlocks import ADVANCED_UNLOCKS, enc_ff  # noqa: E402
 from ga100vfi.console.service import ff_fields_for              # noqa: E402
 
-PLAN_A = "/home/operator/nvidia/GPU1/operator-batch1.bin"
-PLAN_B = "/home/operator/nvidia/GPU2/operator-batch2.bin"
-DUMP_A = ("/home/operator/ga100-fuse-view/dumps/sn-SERIAL-C/"
-          "20261124-112031/dump.json")
+PLAN_A = os.path.expanduser("~/nvidia/GPU1/operator-batch1.bin")
+PLAN_B = os.path.expanduser("~/nvidia/GPU2/operator-batch2.bin")
+DUMP_A = os.path.expanduser("~/ga100-fuse-view/dumps/sn-SERIAL-C/"
+                            "20261124-112031/dump.json")
 
 HEADER = struct.Struct("<8sII")
 FRAME = struct.Struct("<4sI32s")
