@@ -494,6 +494,7 @@ HTML = r"""<!DOCTYPE html>
   .seg.zone { background: rgba(63,185,80,.16); color: var(--ok); }
   .seg.smr { background: rgba(188,140,255,.16); color: #bc8cff; }
   .seg.rev { background: rgba(248,81,73,.14); color: var(--bad); }
+  .seg.iff { background: rgba(248,81,73,.30); color: var(--bad); }
 
   footer { margin-top: 26px; padding-top: 14px; border-top: 1px solid var(--border-soft);
            color: var(--fg-subtle); font-size: 11px; display: flex; gap: 14px; flex-wrap: wrap; }
@@ -700,10 +701,13 @@ function lastWinsStatus(word) {
   const f = ffDecode(word);
   if (f.iff) return null;   // IFF macro words have no block replay to win
   let lastRow = -1, lastVal = null, foundRow = null;
+  const de = ffDecEnd();
   for (const k of Object.keys(rows)) {
     const r = +k, v = rows[k];
     if (typeof v !== "number" || v === 0 || v === 0xFFFFFFFF) continue;
-    if (r < 222 || r > 487) continue;
+    // Only rows INSIDE the decoder window are replayed records; words
+    // above the boundary are IFF instructions (never last-wins contenders).
+    if (r < 222 || r > de) continue;
     const g = ffDecode(v);
     if (g.iff || g.blk !== f.blk) continue;
     if (r > lastRow) { lastRow = r; lastVal = v; }
@@ -723,14 +727,35 @@ function directStepPresent(step) {
   });
 }
 
+// FF decoder boundary from the card's OWN dump (evidence/105, …075 brick
+// 2026-11-28): the first burned row with bit5 set is the IFF terminator —
+// IFF_RECORD.start points there; the FF decoder consumes rows BELOW it
+// and rows from it up execute as pre-firmware IFF INSTRUCTIONS (burning
+// a record there arms an instruction: DEVID at 313/314 bricked …075 —
+// the card stopped enumerating). The server computes ff_dec_end into
+// every ff_layout (live scan and embedded in saved dumps); 487 is the
+// stock boundary used only when no dump is loaded.
+function ffDecEnd() {
+  const L = (typeof D !== "undefined" && D && D.ff_layout) || null;
+  return (L && typeof L.ff_dec_end === "number") ? L.ff_dec_end : 487;
+}
 const REGIONS = [
   { min: 0,  max: 47,  name: "MAIN", desc: "main array — paired option words (row 0 = 0x53557C3D known-good signature, bit 5 = DISABLE_SW_OVERRIDE)" },
   { min: 48, max: 95,  name: "UNIQ", desc: "main array — unpaired rows (hash / per-chip data)" },
   { min: 96, max: 221, name: "FPF",  desc: "FPF region — production-writable config rows (96–221)" },
   { min: 222, max: 487, name: "FF",  desc: "fuseless-fuse region — boot-replayed records (222–487), last record per block wins" },
 ];
-const regionOf = r => REGIONS.find(x => r >= x.min && r <= x.max) ||
-  { min: r, max: r, name: "TAIL", desc: "rows beyond 487 — outside the documented row map" };
+const regionOf = r => {
+  const de = ffDecEnd();
+  if (r >= 222 && r <= 487 && r > de)
+    return { min: de + 1, max: 487, name: "IFF",
+      desc: `IFF boot-stream instructions (this card's decoder boundary is row ${de}; rows above execute as pre-firmware instructions — burning one ARMS it; the …075 brick)` };
+  if (r >= 222 && r <= 487 && de < 487)
+    return { min: 222, max: de, name: "FF",
+      desc: `fuseless-fuse records (222–${de} on this card), last record per block wins` };
+  return REGIONS.find(x => r >= x.min && r <= x.max) ||
+    { min: r, max: r, name: "TAIL", desc: "rows beyond 487 — outside the documented row map" };
+};
 
 // ---------------------------------------------------------------- renderers
 // Data-source state for the dump-derived panels: null = the shown dump
@@ -1199,9 +1224,10 @@ function ffBlockRecords(blk) {
   // All chain-1 records for a fuse block, row-ordered. OPT_* record data is
   // NOT a raw disable mask: decoded mask = (data >> 3) & width.
   const out = [];
+  const de = ffDecEnd();
   for (const k of Object.keys(D.rows || {})) {
     const r = +k, v = D.rows[k];
-    if (r < 222 || r > 487 || typeof v !== "number" || v === 0 || v === 0xFFFFFFFF) continue;
+    if (r < 222 || r > de || typeof v !== "number" || v === 0 || v === 0xFFFFFFFF) continue;
     const f = ffDecode(v);
     if (f.ch === 1 && f.blk === blk) out.push({ r, iff: f.iff, data: f.data });
   }
@@ -2362,7 +2388,11 @@ LIVEBOOT = r"""
         <li><b>Never yolo ffcalc output.</b> Verify every record against your
         card's own defect masks first — a blind burn bricks the card.</li>
         <li><b>Burn only into blank rows</b> in the FF record region
-        (222–487) — never touch the occupied boot records.</li>
+        (222–487 on a stock card; on THIS card the decoder window ends at
+        its bit5 IFF terminator — see the FF map. Rows above the boundary
+        are IFF boot-stream <b>instructions</b>: burning a record there
+        arms an instruction and bricks the card — the …075 loss) — never
+        touch the occupied boot records.</li>
         <li><b>Keep a buffer after the last boot FF</b> so new records cannot
         interfere with the boot FF chain.</li>
         <li><b>Leave the tail empty for reverts.</b> A wrong value can only be
@@ -2746,9 +2776,10 @@ LIVEBOOT = r"""
     // of a rewritten word are preserved — both tested cards kept off8/5
     // bits 0-2 (0b110 / 0b111) in their final words.
     const curWord = {};
-    for (const k of Object.keys(D.rows || {})) {
-      const r = +k, v = D.rows[k];
-      if (r < 222 || r > 487 || typeof v !== "number" || v === 0 || v === 0xFFFFFFFF) continue;
+    const deCur = ffDecEnd();   // words above the decoder boundary are IFF
+    for (const k of Object.keys(D.rows || {})) {   // instructions, never
+      const r = +k, v = D.rows[k];                 // replayed records
+      if (r < 222 || r > deCur || typeof v !== "number" || v === 0 || v === 0xFFFFFFFF) continue;
       const f = ffDecode(v);
       if (f.ch === 1) curWord[f.blk] = f.data;   // rows ascend → last wins
     }
@@ -3182,8 +3213,8 @@ LIVEBOOT = r"""
         used.add(c);
         c++;
       }
-      while (used.has(c) && c <= L.ff_end) c++;
-      if (c > L.ff_end) { cur[blk] = c; return null; }
+      while (used.has(c) && c <= (L.ff_dec_end || L.ff_end)) c++;
+      if (c > (L.ff_dec_end || L.ff_end)) { cur[blk] = c; return null; }
       used.add(c);
       cur[blk] = c + 1;
       if (mirror) { used.add(c + 1); cur[blk] = c + 2; }
@@ -3433,17 +3464,30 @@ LIVEBOOT = r"""
       const w = ((b - a + 1) / total * 100).toFixed(2);
       return `<div class="seg ${cls}" style="width:${w}%" title="rows ${a}–${b}">${label}</div>`;
     };
+    const de = (typeof L.ff_dec_end === "number") ? L.ff_dec_end : L.ff_end;
+    // SM/revert reserves only mean something BELOW the decoder boundary;
+    // when the boundary moved down (bit5 IFF terminator) they fall inside
+    // the IFF stream and are not usable append space.
+    const zonesLive = L.sm_zone[0] <= de;
     $("gb-ffmap").innerHTML =
       seg(L.ff_start, L.last_occupied, "occ", `boot FFs · ${L.occupied_count}`) +
       seg(L.last_occupied + 1, L.burn_zone[0] - 1, "buf", `buffer ${L.buffer}`) +
       seg(L.burn_zone[0], L.burn_zone[1], "zone", `BURN ZONE · ${L.free_in_zone} free`) +
-      seg(L.sm_zone[0], L.sm_zone[1], "smr", `SM reserve ${L.sm_reserve}`) +
-      seg(L.revert_zone[0], L.revert_zone[1], "rev", `revert ${L.tail_reserve}`);
-    $("gb-budget").innerHTML = L.global_zone_empty
+      (zonesLive ? seg(L.sm_zone[0], L.sm_zone[1], "smr", `SM reserve ${L.sm_reserve}`) : "") +
+      (zonesLive ? seg(L.revert_zone[0], L.revert_zone[1], "rev", `revert ${L.tail_reserve}`) : "") +
+      (de < L.ff_end ? seg(Math.max(de + 1, L.ff_start), L.ff_end, "iff", `IFF instructions · burn = brick`) : "");
+    const boundNote = de < L.ff_end
+      ? ` · decoder boundary row <b>${de}</b> (bit5 IFF terminator) — rows ` +
+        `<b>${de + 1}–${L.ff_end}</b> are IFF boot-stream instructions, ` +
+        `NOT append space (burning one arms it — the …075 brick)` : "";
+    $("gb-budget").innerHTML = (L.global_zone_empty
       ? `global burn zone empty — last boot FF row <b>${L.last_occupied}</b>; ` +
         `placement is <b>per-block</b>: each record lands after its own ` +
-        `block's last record (rows ${L.ff_start}–${L.ff_end})`
-      : `safe zone rows <b>${L.burn_zone[0]}–${L.burn_zone[1]}</b> · <b>${L.free_in_zone}</b> free · last boot FF: row ${L.last_occupied}`;
+        `block's last record (rows ${L.ff_start}–${de})`
+      : `safe zone rows <b>${L.burn_zone[0]}–${L.burn_zone[1]}</b> · <b>${L.free_in_zone}</b> free · last boot FF: row ${L.last_occupied}`)
+      + boundNote;
+    const cq = $("cq-row");
+    if (cq) cq.max = de;   // queue row input cannot even be typed above the boundary
     // B25: never rewrite the user's typed row — updateRowHint shows the zone
     // verdict for whatever row is in the field (a deliberate probe of the SM
     // reserve must survive tab switches and layout refreshes).
@@ -3467,6 +3511,8 @@ LIVEBOOT = r"""
     }
     else if (rv >= L.burn_zone[0] && rv <= L.burn_zone[1]) { txt = `row ${rv}: ✓ safe zone`; cls = "ok"; }
     else if (rv < L.ff_start || rv > L.ff_end)       { txt = `row ${rv}: ✗ outside FF region`; cls = "bad"; }
+    else if (L.ff_dec_end != null && rv > L.ff_dec_end)
+      { txt = `row ${rv}: ✗ IFF instruction stream (boundary row ${L.ff_dec_end}) — burning arms a boot instruction and bricks the card`; cls = "bad"; }
     else if (rv <= L.last_occupied)                  { txt = `row ${rv}: ✗ occupied (boot FF)`; cls = "bad"; }
     else if (rv < L.burn_zone[0])                    { txt = `row ${rv}: ✗ buffer zone`; cls = "bad"; }
     else if (rv >= L.revert_zone[0])                 { txt = `row ${rv}: ✗ revert tail (keep free)`; cls = "bad"; }
@@ -3660,7 +3706,8 @@ LIVEBOOT = r"""
     // loaded dump; null when no dump is loaded or none is blank.
     const rows = D.rows || {};
     if (!(D.row_count > 0)) return null;
-    for (let r = 222; r <= 487; r++) {
+    const de = ffDecEnd();   // blanks above the boundary are IFF slots,
+    for (let r = 222; r <= de; r++) {   // never record append space
       const v = rows[r];
       if (v === 0 || v === 0xFFFFFFFF) return r;
     }
