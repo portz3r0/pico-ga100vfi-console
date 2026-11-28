@@ -3451,6 +3451,28 @@ def vbios_backups_dir():
     return os.path.join(CFG["state_dir"], "vbios-backups")
 
 
+def rom_dir():
+    """ROM picker / listing directory. The configured rom_dir wins when it
+    EXISTS (~ expanded); a stale absolute default pointed at a nonexistent
+    dir on boxes with other usernames (the /home/administrator default on
+    bench-host, 2026-11-28). Fallback: the home of the user who OWNS the console
+    code tree — the service runs as root, but that tree is the human's —
+    preferring <home>/nvidia when it exists, else <home>."""
+    d = os.path.expanduser(CFG.get("rom_dir") or "")
+    if d and os.path.isdir(d):
+        return d
+    home = os.path.expanduser("~")
+    try:
+        import pwd
+        tree = os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))))       # host/
+        home = pwd.getpwuid(os.stat(tree).st_uid).pw_dir
+    except Exception:
+        pass
+    cand = os.path.join(home, "nvidia")
+    return cand if os.path.isdir(cand) else home
+
+
 def nvidia_modules_loaded():
     """nvidia kernel modules currently loaded on this host. nvflash needs
     ALL of them OUT — device-unbound alone is not enough (owner,
@@ -3488,7 +3510,7 @@ def _rom_dir_entries(d):
 def vbios_browse_api(qdir):
     """GET /api/vbios/browse — file-picker listing. Navigation is within the
     whole filesystem; '..' is resolved by abspath, never by string splice."""
-    d = os.path.abspath(os.path.expanduser(qdir or CFG["rom_dir"]))
+    d = os.path.abspath(os.path.expanduser(qdir or rom_dir()))
     if not os.path.isdir(d):
         return {"error": f"{d} is not a directory"}
     dirs = []
@@ -3527,8 +3549,9 @@ def vbios_list_api():
                     continue
     except OSError:
         pass
-    return {"rom_dir": CFG["rom_dir"],
-            "roms": _rom_dir_entries(CFG["rom_dir"]),
+    rd = rom_dir()
+    return {"rom_dir": rd,
+            "roms": _rom_dir_entries(rd),
             "backups": backups, "driver": drv, "nvflash": nvflash_info(),
             "campaign_running": bool(GLITCH["running"])}
 
@@ -3565,15 +3588,23 @@ def _backup_sane(path):
     return None
 
 
-def vbios_backup_run(bdf, journal):
-    """nvflash --save into <state_dir>/vbios-backups/<serial>-<stamp>.rom.
-    The vbios_backup journal event is fsync'd BEFORE the command runs (same
-    discipline as fuse writes). Returns (rom_info, None) or (None, reason)."""
+def vbios_backup_run(bdf, journal, dest_dir=None, filename=None):
+    """nvflash --save into <state_dir>/vbios-backups/<serial>-<stamp>.rom,
+    or into dest_dir/filename when the operator picked a save location in
+    the Save dialog (owner, 2026-11-28: the button must ASK where to
+    save). The vbios_backup journal event is fsync'd BEFORE the command
+    runs (same discipline as fuse writes). Returns (rom_info, None) or
+    (None, reason)."""
     serial, _src = card_serial(bdf)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    os.makedirs(vbios_backups_dir(), exist_ok=True)
-    path = os.path.join(vbios_backups_dir(),
-                        f"{serial or 'noserial'}-{stamp}.rom")
+    if dest_dir:
+        d = os.path.abspath(os.path.expanduser(dest_dir))
+        path = os.path.join(d, filename or f"{serial or 'noserial'}-{stamp}.rom")
+    else:
+        os.makedirs(vbios_backups_dir(), exist_ok=True)
+        path = os.path.join(vbios_backups_dir(),
+                            f"{serial or 'noserial'}-{stamp}.rom")
+    os.makedirs(os.path.dirname(journal) or ".", exist_ok=True)
     journal_append(journal, "vbios_backup", bdf=bdf, dest=path)
     if CFG["mock"]:
         with open(path, "wb") as f:          # canned image, no subprocess
@@ -3614,12 +3645,30 @@ def _fresh_backup(serial):
         return None
 
 
-def vbios_backup_api():
-    """POST /api/vbios/backup — manual 'Save current VBIOS'."""
+def vbios_backup_api(body=None):
+    """POST /api/vbios/backup — manual 'Save current VBIOS'. Optional
+    {dir, filename} from the Save dialog: dir must exist, filename must
+    be a plain *.rom name; without them the backup goes to the internal
+    backups dir (the flash's fresh-backup logic only trusts that dir)."""
+    body = body or {}
     bdf, err = resolve_target()
     if bdf is None:
         return {"error": err}
-    entry, bad = vbios_backup_run(bdf, _journal_path())
+    dest_dir, filename = body.get("dir"), body.get("filename")
+    if dest_dir:
+        d = os.path.abspath(os.path.expanduser(str(dest_dir)))
+        if not os.path.isdir(d):
+            return {"ok": False, "error": f"{d} is not a directory"}
+        dest_dir = d
+    if filename:
+        filename = str(filename).strip()
+        if (filename != os.path.basename(filename)
+                or not filename.endswith(".rom")
+                or filename.startswith(".")):
+            return {"ok": False,
+                    "error": "filename must be a plain name ending in .rom"}
+    entry, bad = vbios_backup_run(bdf, _journal_path(),
+                                  dest_dir=dest_dir, filename=filename)
     if bad:
         return {"ok": False, "error": f"backup failed: {bad}"}
     return {"ok": True, "path": entry["path"], "md5": entry["md5"]}
@@ -4633,7 +4682,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/system/reboot":
                 resp = system_reboot_api(body)
             elif path == "/api/vbios/backup":
-                resp = vbios_backup_api()
+                resp = vbios_backup_api(body)
             elif path == "/api/vbios/flash":
                 resp = vbios_flash_api(body)
             elif path == "/api/bound_dump":

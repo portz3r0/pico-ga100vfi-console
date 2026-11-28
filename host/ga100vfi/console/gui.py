@@ -4209,38 +4209,46 @@ LIVEBOOT = r"""
       "display:none;z-index:99;align-items:center;justify-content:center";
     m.innerHTML = `<div class="card" style="width:min(720px,92vw);max-height:80vh;display:flex;flex-direction:column;margin:0">
       <div class="frow" style="align-items:center">
-        <b>Choose ROM</b>
+        <b id="vb-mtitle">Choose ROM</b>
         <span class="note" id="vb-bdir" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
         <button class="btn" id="vb-bup">↑ parent</button>
         <button class="btn" id="vb-bclose">✕ close</button>
       </div>
-      <div id="vb-blist" style="overflow:auto;max-height:60vh;margin-top:8px"></div></div>`;
+      <div id="vb-blist" style="overflow:auto;max-height:60vh;margin-top:8px"></div>
+      <div class="frow" id="vb-savebar" style="display:none;margin-top:10px;align-items:center">
+        <input type="text" id="vb-savefn" placeholder="filename — default <serial>-<stamp>.rom" style="flex:1">
+        <button class="btn go" id="vb-savego">💾 Save VBIOS here</button>
+      </div></div>`;
     m.onclick = (ev) => { if (ev.target === m) m.style.display = "none"; };
     document.body.appendChild(m);
     m.querySelector("#vb-bclose").onclick = () => { m.style.display = "none"; };
     return m;
   }
-  async function vbBrowse(dir) {
+  async function vbBrowse(dir, save) {
     const m = vbModal();
     m.style.display = "flex";
+    $("vb-mtitle").textContent = save ? "Save VBIOS — pick the folder" : "Choose ROM";
+    $("vb-savebar").style.display = save ? "flex" : "none";
     const j = await jget("/api/vbios/browse" +
                          (dir ? "?dir=" + encodeURIComponent(dir) : ""));
     $("vb-bdir").textContent = j.dir || j.error || "";
     $("vb-bup").disabled = !j.parent;
-    if (j.parent) $("vb-bup").onclick = () => vbBrowse(j.parent);
+    if (j.parent) $("vb-bup").onclick = () => vbBrowse(j.parent, save);
     const rows = [];
     if (j.error) rows.push(`<div class="note">${esc(j.error)}</div>`);
     for (const d of (j.dirs || []))
       rows.push(`<div class="dumptrow" data-bdir="${esc(d)}">📁 ${esc(d)}/</div>`);
-    for (const r of (j.roms || []))
-      rows.push(`<div class="dumptrow mono" data-brom="${esc(r.path)}" ` +
-        `data-bsize="${r.size}" data-bmd5="${esc(r.md5)}">💾 ${esc(r.name)} ` +
-        `<span class="note">${r.size} B · md5 ${esc(r.md5)}</span></div>`);
+    if (!save)
+      for (const r of (j.roms || []))
+        rows.push(`<div class="dumptrow mono" data-brom="${esc(r.path)}" ` +
+          `data-bsize="${r.size}" data-bmd5="${esc(r.md5)}">💾 ${esc(r.name)} ` +
+          `<span class="note">${r.size} B · md5 ${esc(r.md5)}</span></div>`);
     const list = $("vb-blist");
     list.innerHTML = rows.join("") ||
-      `<div class="note">no subdirectories, no *.rom files here</div>`;
+      (save ? `<div class="note">no subdirectories here — save into this folder:</div>`
+            : `<div class="note">no subdirectories, no *.rom files here</div>`);
     list.querySelectorAll("[data-bdir]").forEach(
-      el => el.onclick = () => vbBrowse(j.dir + "/" + el.dataset.bdir));
+      el => el.onclick = () => vbBrowse(j.dir + "/" + el.dataset.bdir, save));
     list.querySelectorAll("[data-brom]").forEach(el => el.onclick = () => {
       vbRom = {path: el.dataset.brom, size: +el.dataset.bsize,
                md5: el.dataset.bmd5};
@@ -4249,8 +4257,23 @@ LIVEBOOT = r"""
       m.style.display = "none";
       vbGate();
     });
+    if (save) $("vb-savego").onclick = async () => {
+      const btn = $("vb-savego");
+      btn.disabled = true;
+      $("vb-log").textContent = "saving current VBIOS (nvflash --save)…";
+      try {
+        const j2 = await jpost("/api/vbios/backup",
+                               {dir: j.dir, filename: $("vb-savefn").value.trim()});
+        $("vb-log").textContent = j2.error
+          ? j2.error
+          : "backup saved + verified: " + j2.path + "\nmd5 " + j2.md5;
+        vbWarn(j2.error ? "backup FAILED: " + j2.error : "", j2.error ? "warn" : "");
+        if (!j2.error) m.style.display = "none";
+        vbRefresh();
+      } finally { btn.disabled = false; }
+    };
   }
-  $("vb-pick").onclick = () => vbBrowse("");
+  $("vb-pick").onclick = () => vbBrowse("", false);
   $("vb-refresh").onclick = vbRefresh;
   $("vb-unload").onclick = async () => {
     $("vb-log").textContent = "unloading nvidia stack…";
@@ -4260,17 +4283,11 @@ LIVEBOOT = r"""
     vbRefresh();
     renderDrivers();
   };
-  $("vb-backup").onclick = async () => {
-    $("vb-backup").disabled = true;
-    $("vb-log").textContent = "saving current VBIOS (nvflash --save)…";
-    try {
-      const j = await jpost("/api/vbios/backup", {});
-      $("vb-log").textContent = j.error
-        ? j.error
-        : "backup saved + verified: " + j.path + "\nmd5 " + j.md5;
-      vbWarn(j.error ? "backup FAILED: " + j.error : "", j.error ? "warn" : "");
-    } finally { $("vb-backup").disabled = false; vbRefresh(); }
-  };
+  function vbSavefnDefault() {   // fresh dialog: empty filename = server
+    const m = vbModal();         // default <serial>-<stamp>.rom
+    m.querySelector("#vb-savefn").value = "";
+  }
+  $("vb-backup").onclick = () => { vbSavefnDefault(); vbBrowse("", true); };
   $("vb-flash").onclick = async () => {
     if (!vbRom) return;
     const q = burnQueue.length

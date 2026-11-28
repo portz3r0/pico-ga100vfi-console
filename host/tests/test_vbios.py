@@ -152,6 +152,56 @@ class VbiosTest(unittest.TestCase):
         self.assertEqual(j["md5"], md5(j["path"]))
         self.assertIn("vbios_backup", self._journal_events())
 
+    def test_backup_to_chosen_dir(self):
+        # owner 2026-11-28: Save dialog picks dir + optional filename
+        self._no_subprocess()
+        dest = os.path.join(self._tmp, "elsewhere")
+        os.makedirs(dest, exist_ok=True)
+        j = S.vbios_backup_api({"dir": dest, "filename": "stock.rom"})
+        self.assertTrue(j.get("ok"), j)
+        self.assertEqual(j["path"], os.path.join(dest, "stock.rom"))
+        self.assertEqual(j["md5"], md5(j["path"]))
+        # default filename when only a dir is given: serial-stamp
+        j2 = S.vbios_backup_api({"dir": dest})
+        self.assertTrue(j2.get("ok"), j2)
+        self.assertTrue(j2["path"].startswith(os.path.join(dest, "12345-")))
+
+    def test_backup_rejects_bad_dir_and_name(self):
+        self._no_subprocess()
+        j = S.vbios_backup_api({"dir": "/nonexistent-xyz-42"})
+        self.assertFalse(j.get("ok"))
+        self.assertIn("not a directory", j["error"])
+        dest = os.path.join(self._tmp, "elsewhere2")
+        os.makedirs(dest, exist_ok=True)
+        for bad in ("../evil", "no-ext.txt", ".hidden.rom"):
+            j = S.vbios_backup_api({"dir": dest, "filename": bad})
+            self.assertFalse(j.get("ok"), bad)
+            self.assertIn(".rom", j["error"])
+
+    def test_rom_dir_falls_back_to_user_home(self):
+        # stale absolute default (e.g. /home/administrator/nvidia on a box
+        # whose user is operator) must not dead-end the picker: fall back to
+        # the code-tree owner's home (preferring <home>/nvidia)
+        real = S.rom_dir()
+        self.assertTrue(os.path.isdir(real), real)
+        S.CFG["rom_dir"] = "/definitely/not/here-42"
+        fb = S.rom_dir()
+        self.assertTrue(os.path.isdir(fb), fb)
+        self.assertNotEqual(fb, "/definitely/not/here-42")
+        # browse with no dir must open a real directory, never error
+        j = S.vbios_browse_api(None)
+        self.assertNotIn("error", j)
+        self.assertTrue(os.path.isdir(j["dir"]))
+
+    def test_gui_save_dialog_markers(self):
+        with open(os.path.join(os.path.dirname(__file__), "..",
+                               "ga100vfi", "console", "gui.py")) as f:
+            src = f.read()
+        self.assertIn('vbBrowse("", true)', src)          # backup opens dialog
+        self.assertIn("Save VBIOS — pick the folder", src)
+        self.assertIn('id="vb-savego"', src)
+        self.assertIn("{dir: j.dir, filename:", src)      # posts the choice
+
     def test_flash_happy_mock(self):
         self._no_subprocess()          # mock must never execute nvflash
         j = S.vbios_flash_api({"rom": self._rom, "confirm": True})
