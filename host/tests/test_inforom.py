@@ -48,6 +48,12 @@ S._card_ids = lambda bdf: (CARD["dev"], CARD["sub"])
 
 
 def fake_nvflash(argv, timeout):
+    if "--dry-run" in argv:
+        state.setdefault("ecc", {})["dry"] = argv
+        return "dry-run: backup + patch staged", 0
+    if "--enable-ecc" in argv:
+        state.setdefault("ecc", {})["apply"] = argv
+        return "ECC object flashed", 0
     if "--saveinfo" in argv:
         with open(argv[argv.index("--saveinfo") + 1], "wb") as f:
             f.write(state["card_ifr"])
@@ -126,5 +132,50 @@ assert r["card"]["device"] == "0x20b5" and r["card"]["subsystem"] == "0x1533", r
 assert any(i["name"].endswith(".ifr") for i in r["ifrs"]), r["ifrs"]
 assert r["backups"], r["backups"]
 print("g list api exposes card ids + ifrs + backups: OK")
+
+# ---- h. ECC: no confirm --------------------------------------------------------
+S._patch_inforom_script = lambda: "/bin/true"
+r = S.inforom_ecc_api({})
+assert "error" in r and "confirm" in r["error"], r
+print("h ecc no-confirm refused: OK")
+
+# ---- i. ECC dry-run: only the dry-run step runs --------------------------------
+r = S.inforom_ecc_api({"dry_run": True, "backup_dir": os.path.join(TMP, "bk")})
+assert r.get("ok") is True and r.get("dry_run") is True, r
+assert [s["step"] for s in r["steps"]] == ["dry-run"], r["steps"]
+argv = state["ecc"]["dry"]
+assert "--dry-run" in argv and "--enable-ecc" not in argv, argv
+assert argv[argv.index("--backup-dir") + 1] == os.path.join(TMP, "bk"), argv
+assert os.path.isdir(os.path.join(TMP, "bk"))
+print("i ecc dry-run: only dry-run step, backup_dir honoured: OK")
+
+# ---- j. ECC apply: dry-run THEN apply, backup_dir passed to both ---------------
+r = S.inforom_ecc_api({"confirm": True, "backup_dir": os.path.join(TMP, "bk")})
+assert r.get("ok") is True, r
+assert [s["step"] for s in r["steps"]] == ["dry-run", "apply"], r["steps"]
+a = state["ecc"]["apply"]
+assert "--enable-ecc" in a and "--dry-run" not in a, a
+assert a[a.index("--backup-dir") + 1] == os.path.join(TMP, "bk"), a
+assert a[a.index("--nvflash") + 1] == "/bin/true", a
+print("j ecc apply: dry-run gates apply, flags correct: OK")
+
+# ---- k. ECC: failing dry-run blocks the apply ----------------------------------
+def dry_fails(argv, timeout):
+    if "--dry-run" in argv:
+        return "no EEN slot", 3
+    return fake_nvflash(argv, timeout)
+S._nvflash_run = dry_fails
+r = S.inforom_ecc_api({"confirm": True})
+assert r.get("ok") is False and "dry-run failed" in r["error"], r
+assert [s["step"] for s in r["steps"]] == ["dry-run"], r["steps"]
+S._nvflash_run = orig
+print("k failing dry-run blocks apply: OK")
+
+# ---- l. ECC: loaded modules refuse ---------------------------------------------
+state["loaded"] = ["nvidia"]
+r = S.inforom_ecc_api({"dry_run": True})
+assert "error" in r and "UNLOADED" in r["error"], r
+state["loaded"] = []
+print("l ecc refuses with modules loaded: OK")
 
 print("\nALL INFOROM TESTS PASSED")
