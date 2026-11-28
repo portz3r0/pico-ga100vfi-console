@@ -2602,6 +2602,43 @@ LIVEBOOT = r"""
       <div class="logbox" id="vb-log" style="margin-top:8px">— vbios flash log —</div>
       <div class="note" id="vb-post" style="margin-top:6px"></div>
     </div>
+    <div class="card" id="ir-card" style="margin-top:12px">
+      <h3>InfoROM flash <span class="note">(nvflash <code>--saveinfo</code> /
+        <code>--auto --noconfirm --flashinforom</code> against the <b>selected
+        GPU</b>. Near-irreversible — no second bank. A backup is ALWAYS saved
+        and the card is READ BACK after the write: ok requires a
+        <b>byte-identical</b> readback. Device-id gate: an image whose ROM
+        object disagrees with the card (e.g. CMP InfoROM on an A100,
+        <code>0x20C2</code> vs <code>0x20B5</code>) is refused unless
+        <b>patch ids</b> is ticked — then the proven 2-byte identity patch
+        (byte 136 → card device low byte, u16 @140 → card
+        <code>subsystem_device</code> from sysfs; byte 140 is NOT a checksum)
+        is applied to a copy and THAT is flashed. Same module-unloaded guard
+        as the VBIOS flash.)</span></h3>
+      <div class="frow">
+        <label class="note" for="ir-gpu">target GPU</label>
+        <select id="ir-gpu" title="nvflash targets this GPU (--pcisegbus); synced with the console-wide card selection"></select>
+        <span class="pill" id="ir-driver">modules: …</span>
+        <button class="btn danger" id="ir-unload" style="display:none">Unload nvidia modules</button>
+        <span class="pill" id="ir-nvflash">nvflash: …</span>
+        <span class="pill" id="ir-ids">card ids: …</span>
+      </div>
+      <div class="frow" style="margin-top:8px">
+        <button class="btn" id="ir-pick">📁 Choose InfoROM (.ifr)…</button>
+        <span class="note" id="ir-file">no .ifr selected</span>
+      </div>
+      <div class="frow" style="margin-top:8px">
+        <button class="btn" id="ir-backup" title="nvflash --saveinfo into the state dir; verified non-empty and not all-00/FF">💾 Save current InfoROM</button>
+        <label class="checkline" title="apply the proven 2-byte identity patch to a COPY when the image device-id disagrees with the card">patch ids on mismatch</label>
+        <input type="checkbox" id="ir-patchids">
+        <button class="btn danger" id="ir-flash" disabled>⚡ Flash selected InfoROM</button>
+        <button class="btn" id="ir-refresh" title="re-read driver state, nvflash, backups, card ids">⟳</button>
+      </div>
+      <div class="note" id="ir-backupinfo" style="margin-top:6px"></div>
+      <div class="note" id="ir-warn" style="margin-top:4px"></div>
+      <div class="logbox" id="ir-log" style="margin-top:8px">— inforom flash log —</div>
+      <div class="note" id="ir-post" style="margin-top:6px"></div>
+    </div>
     <div class="card" id="t51-neverwrite" style="margin-top:12px">
       <h3>Never-write reference <span class="note">(The Lab / allspark
         community claims — read-only, never a burn gate)</span></h3>
@@ -4357,6 +4394,191 @@ LIVEBOOT = r"""
   };
   vbRefresh();
   setInterval(() => { if (!document.hidden) vbRefresh(); }, 5000);
+
+  // ---------- InfoROM flash card ----------
+  // nvflash --saveinfo / --flashinforom. Same module-unloaded guard as
+  // the VBIOS card; the backend additionally gates on the image-vs-card
+  // device id and (with patch ids) applies the proven 2-byte identity
+  // patch to a copy. ok REQUIRES a byte-identical readback — the UI
+  // shows exactly what was flashed and what came back.
+  let irFile = null;           // selected {path,size,md5}
+  let irNvLoaded = [];
+  let irDriverBound = null;
+  function irWarn(msg, cls) {
+    const el = $("ir-warn"); el.textContent = msg;
+    el.className = "note " + (cls || "");
+  }
+  function irGate() {
+    const reason = !irFile ? "choose a .ifr first"
+      : irNvLoaded.length ? "modules loaded: " + irNvLoaded.join(", ") +
+          " — nvflash requires them unloaded (unload below)"
+      : irDriverBound ? "driver '" + irDriverBound + "' bound — unload it first"
+      : campaignRunning ? "campaign running — card busy"
+      : "";
+    const f = $("ir-flash");
+    f.disabled = !!reason;
+    f.title = reason || "backup → nvflash --auto --noconfirm --flashinforom " +
+      irFile.path + (irGpu() ? " @ " + irGpu() : "") +
+      " → byte-identical readback check";
+    $("ir-unload").style.display =
+      (irNvLoaded.length || irDriverBound) ? "" : "none";
+  }
+  const irGpu = () => $("ir-gpu").value ||
+    localStorage.getItem("ga100.bdf") || "";
+  async function irRefresh() {
+    try {
+      try {
+        const gj = await jget("/api/gpus");
+        const sel = $("ir-gpu");
+        const gpus = gj.gpus || [];
+        const sig = gpus.map(g => g.bdf).join();
+        if (sel.dataset.sig !== sig) {
+          sel.dataset.sig = sig;
+          const prev = irGpu();
+          sel.innerHTML = gpus.map(g =>
+            `<option value="${esc(g.bdf)}">${esc(g.bdf)} — ` +
+            `${esc(g.serial || "no serial")}${g.bdf === gj.default ? " (default)" : ""}</option>`
+          ).join("") || `<option value="">no GA100 found</option>`;
+          if (gpus.some(g => g.bdf === prev)) sel.value = prev;
+        }
+      } catch (e) {}
+      const j = await jget("/api/inforom/list" +
+                           (irGpu() ? "?bdf=" + encodeURIComponent(irGpu())
+                                    : ""));
+      irDriverBound = (j.driver && j.driver.bound) || null;
+      irNvLoaded = (j.driver && j.driver.loaded) || [];
+      const dp = $("ir-driver");
+      dp.textContent = (irNvLoaded.length || irDriverBound)
+        ? "modules: " + (irNvLoaded.join(", ") || irDriverBound) +
+          " — flash refused"
+        : "nvidia modules unloaded — flash allowed";
+      dp.className = "pill " +
+        ((irNvLoaded.length || irDriverBound) ? "badl" : "okl");
+      const nv = j.nvflash || {};
+      const np = $("ir-nvflash");
+      np.textContent = nv.found
+        ? "nvflash: " + nv.path + (nv.version ? " · " + nv.version : "")
+        : "nvflash: NOT FOUND — flash disabled";
+      np.className = "pill " + (nv.found ? "okl" : "badl");
+      const c = j.card || {};
+      const ip = $("ir-ids");
+      ip.textContent = "card: " + (c.device || "?") + " · subsys " +
+        (c.subsystem || "?") + " — image mismatch needs 'patch ids'";
+      ip.className = "pill";
+      const b = (j.backups || [])[0];
+      $("ir-backupinfo").textContent = b
+        ? "latest InfoROM backup: " + b.name + " · md5 " + b.md5 + " · " + b.when +
+          " (every flash saves a fresh backup first and readback-verifies after)"
+        : "no InfoROM backup saved yet — a flash saves, verifies and readbacks around the write";
+      irGate();
+    } catch (e) {}
+  }
+  function irModal() {
+    let m = $("ir-modal");
+    if (m) return m;
+    m = document.createElement("div");
+    m.id = "ir-modal";
+    m.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.65);" +
+      "display:none;z-index:99;align-items:center;justify-content:center";
+    m.innerHTML = `<div class="card" style="width:min(720px,92vw);max-height:80vh;display:flex;flex-direction:column;margin:0">
+      <div class="frow" style="align-items:center">
+        <b id="ir-mtitle">Choose InfoROM (.ifr)</b>
+        <span class="note" id="ir-bdir" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+        <button class="btn" id="ir-bup">↑ parent</button>
+        <button class="btn" id="ir-bclose">✕ close</button>
+      </div>
+      <div id="ir-blist" style="overflow:auto;max-height:60vh;margin-top:8px"></div></div>`;
+    m.onclick = (ev) => { if (ev.target === m) m.style.display = "none"; };
+    document.body.appendChild(m);
+    m.querySelector("#ir-bclose").onclick = () => { m.style.display = "none"; };
+    return m;
+  }
+  async function irBrowse(dir) {
+    const m = irModal();
+    m.style.display = "flex";
+    const j = await jget("/api/inforom/browse" +
+                         (dir ? "?dir=" + encodeURIComponent(dir) : ""));
+    $("ir-bdir").textContent = j.dir || j.error || "";
+    $("ir-bup").disabled = !j.parent;
+    if (j.parent) $("ir-bup").onclick = () => irBrowse(j.parent);
+    const rows = [];
+    if (j.error) rows.push(`<div class="note">${esc(j.error)}</div>`);
+    for (const d of (j.dirs || []))
+      rows.push(`<div class="dumptrow" data-bdir="${esc(d)}">📁 ${esc(d)}/</div>`);
+    for (const r of (j.ifrs || []))
+      rows.push(`<div class="dumptrow mono" data-bifr="${esc(r.path)}" ` +
+        `data-bsize="${r.size}" data-bmd5="${esc(r.md5)}">💾 ${esc(r.name)} ` +
+        `<span class="note">${r.size} B · md5 ${esc(r.md5)}</span></div>`);
+    const list = $("ir-blist");
+    list.innerHTML = rows.join("") ||
+      `<div class="note">no subdirectories, no *.ifr files here</div>`;
+    list.querySelectorAll("[data-bdir]").forEach(
+      el => el.onclick = () => irBrowse(j.dir + "/" + el.dataset.bdir));
+    list.querySelectorAll("[data-bifr]").forEach(el => el.onclick = () => {
+      irFile = {path: el.dataset.bifr, size: +el.dataset.bsize,
+                md5: el.dataset.bmd5};
+      $("ir-file").innerHTML = `<b>${esc(irFile.path)}</b> · ${irFile.size} B · ` +
+        `md5 ${esc(irFile.md5)}`;
+      m.style.display = "none";
+      irGate();
+    });
+  }
+  $("ir-pick").onclick = () => irBrowse("");
+  $("ir-gpu").onchange = () => {
+    localStorage.setItem("ga100.bdf", $("ir-gpu").value);  // console-wide
+    irRefresh();
+  };
+  $("ir-refresh").onclick = irRefresh;
+  $("ir-unload").onclick = async () => {
+    $("ir-log").textContent = "unloading nvidia stack…";
+    const j = await jpost("/api/driver/op", {op: "unload", confirm: true});
+    $("ir-log").textContent = (j.log || [j.error || "done"]).join("\n") +
+      (j.note ? "\n" + j.note : "");
+    irRefresh();
+    renderDrivers();
+  };
+  $("ir-backup").onclick = async () => {
+    $("ir-log").textContent = "saving current InfoROM (nvflash --saveinfo)…";
+    const j = await jpost("/api/inforom/backup", {bdf: irGpu()});
+    $("ir-log").textContent = j.error
+      ? j.error : "backup saved + verified: " + j.path + "\nmd5 " + j.md5;
+    irWarn(j.error ? "backup FAILED: " + j.error : "", j.error ? "warn" : "");
+    irRefresh();
+  };
+  $("ir-flash").onclick = async () => {
+    if (!irFile) return;
+    const patch = $("ir-patchids").checked;
+    if (!confirm(`Flash InfoROM ${irFile.path} into ${irGpu() || "the default GPU"}\n\n` +
+      `This rewrites the InfoROM — NEAR-IRREVERSIBLE (no second bank).\n` +
+      `A fresh backup is saved first; after the write the InfoROM is read\n` +
+      `back and must be BYTE-IDENTICAL or the result is reported FAILED.\n` +
+      (patch ? `\n'patch ids' is ON: on a device-id mismatch the proven\n` +
+      `2-byte identity patch (byte 136 + u16 @140 from sysfs) is applied\n` +
+      `to a COPY and that copy is flashed.\n`
+             : `\n'patch ids' is OFF: a device-id mismatch REFUSES the flash.\n`) +
+      `\nThe card needs a COLD BOOT (PSU off) to re-read the InfoROM.`)) return;
+    const btn = $("ir-flash"); btn.disabled = true;
+    $("ir-log").textContent = "flashing — nvflash running (up to 180 s)…";
+    try {
+      const j = await jpost("/api/inforom/flash",
+                            {file: irFile.path, confirm: true,
+                             patch_ids: patch, bdf: irGpu()});
+      $("ir-log").textContent = (j.output_tail || j.error || "no output") +
+        (j.note ? "\n\n" + j.note : "") +
+        (j.backup ? `\n\nbackup: ${j.backup.path}\nmd5 ${j.backup.md5}` : "") +
+        (j.verify ? `\nreadback: ${j.verify.readback} — ` +
+          (j.verify.identical ? "BYTE-IDENTICAL ✓" : "DIFFERS ✗") : "");
+      if (j.post_verify) $("ir-post").innerHTML =
+        `<b>post-flash verify</b> (best effort)<br>` +
+        `<pre class="mono" style="white-space:pre-wrap">${esc((j.post_verify.lspci || "") + "\n" + (j.post_verify.nvidia_smi || ""))}</pre>` +
+        `<span class="note">${esc(j.post_verify.note || "")}</span>`;
+      irWarn(j.ok ? "InfoROM flash done + readback identical — cold-boot the card"
+                  : (j.error || "flash FAILED or readback differs — read the output above"),
+             j.ok ? "okl" : "warn");
+    } finally { irRefresh(); }
+  };
+  irRefresh();
+  setInterval(() => { if (!document.hidden) irRefresh(); }, 5000);
 
   // ---------- Drivers pane ----------
   $("tab-drivers").innerHTML = `
