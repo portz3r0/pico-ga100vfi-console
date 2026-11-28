@@ -141,6 +141,11 @@ CFG = {
     "mock": None,
     # vbios flash phase (task 70) — ROM picker default dir + nvflash override
     "rom_dir": "/home/administrator/nvidia",
+    # self-update (owner 2026-11-28): the console's own source on GitHub;
+    # deployed boxes carry host/.git_sha as the honest provenance and
+    # update by hard-resetting the checkout onto this ref.
+    "update_url": "https://github.com/portz3r0/pico-ga100vfi-console.git",
+    "update_branch": "main",
     "nvflash_path": None,
     # burn placement policy (see docs/CONSOLE.md — the Nov-16 brick rules)
     "ff_buffer": 4,        # empty rows between last boot FF and first burn
@@ -3786,6 +3791,109 @@ def vbios_flash_api(body):
             "post_verify": vb_post_verify(bdf)}
 
 
+# ---------------------------------------------------------------- self-update
+UPDATE = {"ts": 0.0, "res": None}          # 60 s cache, one ls-remote/min
+
+
+def _code_root():
+    """The host/ dir on PYTHONPATH (repo root is its parent)."""
+    return os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+
+
+def deployed_sha():
+    """Honest provenance: the .git_sha deploy artifact wins (the checkout
+    HEAD can be stale — scp-deployed trees overtake it); else git HEAD."""
+    p = os.path.join(_code_root(), ".git_sha")
+    try:
+        with open(p) as f:
+            s = f.read().strip()
+        if s:
+            return s[:12]
+    except OSError:
+        pass
+    out = sh(["git", "-C", _code_root(), "rev-parse", "--short=7", "HEAD"],
+             timeout=8)
+    return out if out and not out.startswith("<<") and len(out) >= 7 else None
+
+
+def update_check_api(force=False):
+    """GET /api/update/check — deployed sha vs the GitHub branch tip.
+    Cached 60 s (the GUI polls on load + every 10 min)."""
+    now = time.time()
+    if not force and UPDATE["res"] and now - UPDATE["ts"] < 60:
+        return dict(UPDATE["res"], cached=True)
+    cur = deployed_sha()
+    url, br = CFG["update_url"], CFG["update_branch"]
+    out = sh(["git", "ls-remote", url, f"refs/heads/{br}"], timeout=20)
+    parts = out.split() if out else []
+    if len(parts) >= 2 and parts[0].startswith(tuple("0123456789abcdef")):
+        remote = parts[0][:12]
+        res = {"current": cur, "remote": remote, "url": url, "branch": br,
+               "update_available": bool(cur) and cur[:7] != remote[:7]}
+    else:
+        res = {"current": cur, "url": url, "branch": br,
+               "error": "cannot reach " + url + " (" + br +
+                        ") from this host: " + (out[:160] or "no output")}
+    UPDATE["ts"], UPDATE["res"] = now, res
+    return res
+
+
+def update_apply_api(body=None):
+    """POST /api/update/apply — fetch update_url/branch, hard-reset the
+    deployed checkout onto it, rewrite .git_sha, then self-re-exec (the
+    systemd process image is replaced; the listening socket is
+    CLOEXEC so the new image rebinds cleanly). Guards: real git
+    checkout required; a campaign in flight refuses (the restart kills
+    it); a dirty tree WITHOUT the .git_sha deploy artifact refuses
+    (that is a dev checkout — uncommitted work would be destroyed)."""
+    body = body or {}
+    prev = deployed_sha()
+    host_dir = _code_root()
+    repo = os.path.dirname(host_dir)
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        return {"error": "deployed tree is not a git checkout — "
+                         "cannot self-update"}
+    if GLITCH["running"]:
+        return {"error": "campaign running — the update restart would "
+                         "kill it; wait for it to finish"}
+    has_artifact = os.path.exists(os.path.join(host_dir, ".git_sha"))
+    dirty = sh(["git", "-C", repo, "status", "--porcelain"], timeout=15)
+    if dirty.strip() and not has_artifact and not body.get("force"):
+        return {"error": "working tree has uncommitted changes and no "
+                         ".git_sha deploy artifact — this looks like a dev "
+                         "checkout; commit/stash first or pass force:true"}
+    url, br = CFG["update_url"], CFG["update_branch"]
+    f = sh(["git", "-C", repo, "fetch", "--quiet", url, br], timeout=120)
+    new = sh(["git", "-C", repo, "rev-parse", "--short=7", "FETCH_HEAD"],
+             timeout=8).strip()
+    if not new or new.startswith("<<") or len(new) < 7:
+        return {"error": "fetch failed: " + (f[:300] or "no FETCH_HEAD")}
+    r = sh(["git", "-C", repo, "reset", "--hard", "FETCH_HEAD"], timeout=60)
+    if sh(["git", "-C", repo, "rev-parse", "--short=7", "HEAD"],
+          timeout=8).strip()[:7] != new[:7]:
+        return {"error": "reset failed: " + (r[:300] or "unknown")}
+    try:
+        with open(os.path.join(host_dir, ".git_sha"), "w") as fh:
+            fh.write(new + "\n")
+    except OSError:
+        pass
+    journal_append(_journal_path(), "console_update", sha=new, url=url,
+                   branch=br)
+
+    def _restart():
+        try:
+            os.execv(sys.executable,
+                     [sys.executable, "-m", "ga100vfi.console"]
+                     + sys.argv[1:])
+        except OSError:
+            pass
+    threading.Timer(1.5, _restart).start()
+    return {"ok": True, "sha": new, "previous": prev,
+            "note": "service restarting in ~2 s — the page reloads itself "
+                    "when the new version answers"}
+
+
 # ---------------------------------------------------------------- gpu info
 GPU_FIELDS = ["name", "driver_version", "memory.total", "memory.used",
               "utilization.gpu", "utilization.memory",
@@ -4634,6 +4742,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(vbios_list_api(qs.get("bdf")),
                                            default=str),
                            "application/json")
+            elif path == "/api/update/check":
+                self._send(200, json.dumps(
+                    update_check_api(bool(qs.get("force")))),
+                    "application/json")
             elif path == "/api/vbios/browse":
                 self._send(200, json.dumps(vbios_browse_api(qs.get("dir")),
                                            default=str), "application/json")
@@ -4710,6 +4822,8 @@ class Handler(BaseHTTPRequestHandler):
                 resp = system_reboot_api(body)
             elif path == "/api/vbios/backup":
                 resp = vbios_backup_api(body)
+            elif path == "/api/update/apply":
+                resp = update_apply_api(body)
             elif path == "/api/vbios/flash":
                 resp = vbios_flash_api(body)
             elif path == "/api/bound_dump":
