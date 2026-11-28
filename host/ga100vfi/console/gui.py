@@ -509,6 +509,9 @@ HTML = r"""<!DOCTYPE html>
       <div class="sub mono" id="meta"></div>
     </div>
     <div style="display:flex; align-items:center; gap:10px">
+      <span class="topbadge" id="upd-pill" title="console version vs GitHub (checked on load and every 10 min)">version: …</span>
+      <button class="topbadge" id="upd-apply" style="display:none;cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
+         title="fetch the GitHub branch, hard-reset this checkout onto it and restart the console (~3 s)">⬆ Update</button>
       <a class="topbadge" href="#" id="dumpsbtn" style="text-decoration:none"
          title="Browse saved dumps of this or any other card — never shown by default">Saved dumps</a>
       <a class="topbadge" href="/api/support_bundle" style="text-decoration:none"
@@ -4423,6 +4426,69 @@ LIVEBOOT = r"""
     renderDrivers();
   };
   $("coldbootbtn").onclick = () => coldReboot();
+  // ---- self-update: version indicator + one-click GitHub update ----
+  // The pill lives in the header (before this script) so parse-time
+  // lookup is safe, but every handler re-resolves anyway (the Activity
+  // modal lesson: never cache elements across the live-boot boundary).
+  let UPD = null;
+  async function updCheck(force) {
+    try {
+      const j = await jget("/api/update/check" + (force ? "?force=1" : ""));
+      UPD = j;
+      const p = $("upd-pill"), b = $("upd-apply");
+      if (j.error) {
+        p.textContent = "v " + (j.current || "?") + " · update check failed";
+        p.title = j.error; p.className = "topbadge";
+        b.style.display = "none";
+      } else if (j.update_available) {
+        p.innerHTML = "⬆ v " + esc(j.current || "?") + " → <b>" +
+          esc(j.remote) + "</b> available";
+        p.title = j.url + " (" + j.branch + ")";
+        p.className = "topbadge";
+        b.style.display = "";
+      } else {
+        p.textContent = "v " + (j.current || "?") + " · up to date";
+        p.title = j.url + " (" + j.branch + ")";
+        p.className = "topbadge";
+        b.style.display = "none";
+      }
+    } catch (e) {}
+  }
+  $("upd-apply").onclick = async () => {
+    if (!UPD || !UPD.remote) return;
+    if (!confirm("Update the console to " + UPD.remote + " from\n" +
+      UPD.url + " (" + UPD.branch + ")?\n\n" +
+      "The checkout is hard-reset onto the GitHub branch and the service\n" +
+      "restarts itself (~3 s). A running campaign would abort the update;\n" +
+      "burns and flashes are separate and unaffected.")) return;
+    const b = $("upd-apply"); b.disabled = true;
+    $("upd-pill").textContent = "updating…";
+    try {
+      const j = await jpost("/api/update/apply", {});
+      if (j.error) {
+        $("upd-pill").textContent = "update refused: " + j.error;
+        b.disabled = false;
+        return;
+      }
+      // poll until the NEW version answers, then reload
+      const target = j.sha;
+      const t = setInterval(async () => {
+        try {
+          const c = await jget("/api/update/check?force=1");
+          if (c.current && c.current.slice(0, 7) === target.slice(0, 7)) {
+            clearInterval(t);
+            location.reload();
+          }
+        } catch (e) { /* mid-restart: keep polling */ }
+      }, 2000);
+    } catch (e) {
+      $("upd-pill").textContent = "update request failed: " + e;
+      b.disabled = false;
+    }
+  };
+  updCheck(false);
+  setInterval(() => { if (!document.hidden) updCheck(false); }, 600000);
+
   // ---- Activity modal: session history of every console action ----
   // NB: the modal HTML sits AFTER this script in the document — resolve
   // the elements at CLICK time, never at parse time (null at startup).
