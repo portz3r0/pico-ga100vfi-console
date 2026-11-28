@@ -51,6 +51,11 @@ Endpoints:
                            requires nvidia/nvidia_uvm/nvidia_modeset/
                            nvidia_drm UNLOADED — device-unbound alone is not
                            enough — owner, 2026-11-27)
+  GET  /api/inforom/list   *.ifr in rom_dir + InfoROM backups + card ids + driver
+  GET  /api/inforom/browse file-picker listing: subdirs + *.ifr (size+md5)
+  POST /api/inforom/backup nvflash --saveinfo -> {ok, path, md5} or precise error
+  POST /api/inforom/flash  {file, confirm:true, patch_ids} — device-id gate,
+                           backup first, --flashinforom, byte-identical readback
   GET  /api/gpus         all GA100s + live Goldilocks state (skips BAR0 state while nvidia is bound)
   GET  /api/gpus/all     every GPU on the host (nvidia-smi + GA100 PCI scan), driver per BDF
   GET  /api/gpu            nvidia-smi + lspci link state (?bdf= any GPU on the host)
@@ -3791,6 +3796,341 @@ def vbios_flash_api(body):
             "post_verify": vb_post_verify(bdf)}
 
 
+# ---------------------------------------------------------------- InfoROM flash
+# nvflash InfoROM ops (--saveinfo / --flashinforom). Proven procedure:
+# A100 ECC provisioning round-trips (2026-11-18/19, byte-identical
+# readbacks). InfoROM writes are near-irreversible — the gates here are
+# mandatory, not advisory:
+#   * same driver/module guards as the VBIOS flash (nvflash needs the
+#     nvidia MODULES out, device-unbound alone is not enough);
+#   * DEVICE-ID GATE: the ROM-object device id (u16 LE @ flat offset 136
+#     of the .ifr) must match the card's PCI device id. A rebranded card
+#     (e.g. A100 0x20B5 carrying a CMP 0x20C2 InfoROM) is REFUSED unless
+#     patch_ids is set — then the proven 2-byte identity patch is applied
+#     to a COPY: byte 136 -> card device-id low byte, u16 LE @140 -> the
+#     card's real subsystem_device from sysfs. Byte 140 is NOT a
+#     checksum — delta arithmetic there FAILS on other cards (pitfall,
+#     2026-11-19); always write the actual subsystem_device.
+#   * flash: nvflash --pcisegbus=<bdf> --auto --noconfirm --flashinforom F
+#   * verify: --saveinfo readback must be BYTE-IDENTICAL to the flashed
+#     file; the readback is the only truth, the nvflash banner is not.
+INFOROM_FLASH_TIMEOUT_S = 180
+INFOROM_DEVID_OFF = 136
+INFOROM_SUBSYS_OFF = 140
+
+
+def inforom_backups_dir():
+    return os.path.join(CFG["state_dir"], "inforom-backups")
+
+
+def _ifr_info(path):
+    return {"name": os.path.basename(path), "path": path,
+            "size": os.path.getsize(path), "md5": md5_of(path)}
+
+
+def _ifr_dir_entries(d):
+    """*.ifr files in d with size+md5, name-sorted; unreadable skipped."""
+    out = []
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return out
+    for n in names:
+        p = os.path.join(d, n)
+        if n.lower().endswith(".ifr") and os.path.isfile(p):
+            try:
+                out.append(_ifr_info(p))
+            except OSError:
+                continue
+    return out
+
+
+def inforom_browse_api(qdir):
+    """GET /api/inforom/browse — *.ifr file picker (same navigation rules
+    as the VBIOS picker: abspath '..', never string splice)."""
+    d = os.path.abspath(os.path.expanduser(qdir or rom_dir()))
+    if not os.path.isdir(d):
+        return {"error": f"{d} is not a directory"}
+    dirs = []
+    try:
+        for n in sorted(os.listdir(d)):
+            if not n.startswith(".") and os.path.isdir(os.path.join(d, n)):
+                dirs.append(n)
+    except OSError as e:
+        return {"error": f"{d}: {e}"}
+    parent = os.path.dirname(d)
+    return {"dir": d, "parent": parent if parent != d else None,
+            "dirs": dirs, "ifrs": _ifr_dir_entries(d)}
+
+
+def _card_ids(bdf):
+    """(device_id, subsystem_device) of the card as ints, from lspci -n
+    and sysfs; None entries when unreadable."""
+    dev = sub = None
+    out = sh(["lspci", "-n", "-s", bdf], timeout=15) if bdf else ""
+    for tok in (out or "").replace("\n", " ").split():
+        if tok.startswith("10de:"):
+            try:
+                dev = int(tok.split(":")[1], 16)
+            except ValueError:
+                pass
+            break
+    try:
+        with open(f"/sys/bus/pci/devices/{bdf}/subsystem_device") as f:
+            sub = int(f.read().strip(), 16)
+    except (OSError, ValueError):
+        pass
+    return dev, sub
+
+
+def _ifr_ids(path):
+    """(rom_devid, rom_subsys) u16 LE at the flat IFR offsets; None when
+    the file is too short/unreadable."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(INFOROM_SUBSYS_OFF + 2)
+    except OSError:
+        return None, None
+    if len(data) < INFOROM_SUBSYS_OFF + 2:
+        return None, None
+    return (int.from_bytes(data[INFOROM_DEVID_OFF:INFOROM_DEVID_OFF + 2],
+                           "little"),
+            int.from_bytes(data[INFOROM_SUBSYS_OFF:INFOROM_SUBSYS_OFF + 2],
+                           "little"))
+
+
+def _ifr_patch_ids(path, bdf):
+    """Proven identity patch: copy the .ifr, set byte 136 to the card's
+    device-id LOW BYTE and the u16 LE @140 to the card's actual
+    subsystem_device. Returns (patched_path, None) or (None, reason)."""
+    dev, sub = _card_ids(bdf)
+    if dev is None or sub is None:
+        return None, (f"cannot read card identity at {bdf} "
+                      f"(device={dev and hex(dev)}, "
+                      f"subsystem={sub and hex(sub)}) — refusing to patch")
+    try:
+        with open(path, "rb") as f:
+            data = bytearray(f.read())
+    except OSError as e:
+        return None, f"cannot read {path}: {e}"
+    if len(data) < INFOROM_SUBSYS_OFF + 2:
+        return None, f"{path} too small to be an InfoROM image"
+    data[INFOROM_DEVID_OFF] = dev & 0xFF
+    data[INFOROM_SUBSYS_OFF:INFOROM_SUBSYS_OFF + 2] = sub.to_bytes(2, "little")
+    dst = os.path.join(os.path.dirname(path),
+                       os.path.splitext(os.path.basename(path))[0]
+                       + f"-{bdf.replace(':', '')}-patched.ifr")
+    try:
+        with open(dst, "wb") as f:
+            f.write(data)
+    except OSError as e:
+        return None, f"cannot write {dst}: {e}"
+    return dst, None
+
+
+def inforom_list_api(bdf=None):
+    """GET /api/inforom/list — *.ifr in the rom dir, saved InfoROM
+    backups (newest first), driver state, nvflash, and the card/file
+    device-id pair the flash gate will use."""
+    if CFG["mock"]:
+        drv = {"bdf": bdf or CFG["bdf"], "bound": None,
+               "loaded": nvidia_modules_loaded(), "mock": True}
+        card = {"device": "0x20b5", "subsystem": "0x1533"}
+    else:
+        st = driver_state()
+        drv = {k: st[k] for k in ("bdf", "bound", "loaded")}
+        if bdf:
+            drv["bdf"] = bdf
+            drv["bound"] = driver_of(bdf)
+        dev, sub = _card_ids(bdf or CFG["bdf"])
+        card = {"device": dev and hex(dev), "subsystem": sub and hex(sub)}
+    backups = []
+    bd = inforom_backups_dir()
+    try:
+        for n in sorted(os.listdir(bd), reverse=True):
+            p = os.path.join(bd, n)
+            if n.endswith(".ifr") and os.path.isfile(p):
+                try:
+                    backups.append({"name": n, "md5": md5_of(p),
+                                    "when": datetime.fromtimestamp(
+                                        os.path.getmtime(p)
+                                    ).isoformat(timespec="seconds")})
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    rd = rom_dir()
+    return {"rom_dir": rd, "ifrs": _ifr_dir_entries(rd),
+            "backups": backups, "driver": drv, "nvflash": nvflash_info(),
+            "card": card, "campaign_running": bool(GLITCH["running"])}
+
+
+def inforom_backup_run(bdf, journal, dest_dir=None, filename=None):
+    """nvflash --saveinfo into <state_dir>/inforom-backups/<serial>-<stamp>
+    .ifr (or dest_dir/filename). Journal fsync'd BEFORE the command.
+    Sanity: non-empty, not all-00/FF. Returns (ifr_info, None)|(None, why)."""
+    serial, _src = card_serial(bdf)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    if dest_dir:
+        d = os.path.abspath(os.path.expanduser(dest_dir))
+        path = os.path.join(d, filename or f"{serial or 'noserial'}-{stamp}.ifr")
+    else:
+        os.makedirs(inforom_backups_dir(), exist_ok=True)
+        path = os.path.join(inforom_backups_dir(),
+                            f"{serial or 'noserial'}-{stamp}.ifr")
+    os.makedirs(os.path.dirname(journal) or ".", exist_ok=True)
+    journal_append(journal, "inforom_backup", bdf=bdf, dest=path)
+    if CFG["mock"]:
+        blob = bytearray(b"\x00" * 1024)
+        blob[INFOROM_DEVID_OFF:INFOROM_DEVID_OFF + 2] = (0x20B5).to_bytes(2, "little")
+        blob[INFOROM_SUBSYS_OFF:INFOROM_SUBSYS_OFF + 2] = (0x1533).to_bytes(2, "little")
+        with open(path, "wb") as f:
+            f.write(blob)
+    else:
+        nv = nvflash_bin()
+        if not nv:
+            return None, ("nvflash not found — vendored host/bin/nvflash "
+                          "missing and no nvflash_path/PATH entry")
+        out, rc = _nvflash_run([nv, *_nvflash_dev_args(bdf),
+                                "--saveinfo", path], VBIOS_SAVE_TIMEOUT_S)
+        if rc != 0 or not os.path.exists(path):
+            tail = "\n".join(out.splitlines()[-15:])
+            return None, f"nvflash --saveinfo failed (rc {rc}):\n{tail}"
+    bad = _backup_sane(path)
+    if bad:
+        return None, f"backup verification failed: {bad.replace('VBIOS', 'InfoROM')}"
+    return _ifr_info(path), None
+
+
+def inforom_backup_api(body=None):
+    """POST /api/inforom/backup — manual 'Save current InfoROM'. Optional
+    {dir, filename} (plain *.ifr name); default goes to the internal
+    backups dir."""
+    body = body or {}
+    bdf, err = resolve_target(body.get("bdf"))
+    if bdf is None:
+        return {"error": err}
+    dest_dir, filename = body.get("dir"), body.get("filename")
+    if dest_dir:
+        d = os.path.abspath(os.path.expanduser(str(dest_dir)))
+        if not os.path.isdir(d):
+            return {"ok": False, "error": f"{d} is not a directory"}
+        dest_dir = d
+    if filename:
+        filename = str(filename).strip()
+        if (filename != os.path.basename(filename)
+                or not filename.endswith(".ifr")
+                or filename.startswith(".")):
+            return {"ok": False,
+                    "error": "filename must be a plain name ending in .ifr"}
+    entry, bad = inforom_backup_run(bdf, _journal_path(),
+                                    dest_dir=dest_dir, filename=filename)
+    if bad:
+        return {"ok": False, "error": f"backup failed: {bad}"}
+    return {"ok": True, "path": entry["path"], "md5": entry["md5"]}
+
+
+def inforom_flash_api(body):
+    """POST /api/inforom/flash — guarded InfoROM write:
+    confirm + *.ifr exists + no campaign + modules unloaded + driver
+    unbound + nvflash present, then the DEVICE-ID GATE (see block
+    comment): mismatch refuses unless patch_ids, which writes a patched
+    COPY and flashes that instead. After the flash the InfoROM is read
+    back with --saveinfo and must be BYTE-IDENTICAL to the flashed file
+    — that comparison, not the nvflash exit code, decides ok."""
+    if not body.get("confirm"):
+        return {"error": "confirm required — an InfoROM write is "
+                         "near-irreversible (no second SPI bank)"}
+    src = body.get("file") or ""
+    if not src.lower().endswith(".ifr") or not os.path.isfile(src):
+        return {"error": f"file {src!r} is not an existing *.ifr file"}
+    if GLITCH["running"]:
+        return {"error": "glitch campaign running — the card must be idle "
+                         "for an InfoROM write"}
+    bdf, err = resolve_target(body.get("bdf"))
+    if bdf is None:
+        return {"error": err}
+    loaded = nvidia_modules_loaded()
+    if loaded:
+        return {"error": "nvidia kernel modules loaded: " + ", ".join(loaded) +
+                         " — nvflash requires them UNLOADED (unbinding the "
+                         "device is not enough); use 'Unload nvidia modules'"}
+    bound = driver_of(bdf)
+    if bound:
+        return {"error": f"driver '{bound}' is bound to {bdf} — unload it "
+                         "before an InfoROM write"}
+    if not CFG["mock"] and not nvflash_bin():
+        return {"error": "nvflash not found — vendored host/bin/nvflash "
+                         "missing and no nvflash_path/PATH entry"}
+    journal = _journal_path()
+    flash_file, note = src, None
+    if not CFG["mock"]:
+        rom_dev, rom_sub = _ifr_ids(src)
+        card_dev, card_sub = _card_ids(bdf)
+        if rom_dev is None:
+            return {"error": f"cannot read device-id fields of {src} — "
+                             "not a flat InfoROM image?"}
+        if (card_dev is not None and rom_dev & 0xFFFF) != (card_dev & 0xFFFF):
+            if not body.get("patch_ids"):
+                return {"error":
+                        f"device-id mismatch: image ROM object says "
+                        f"{hex(rom_dev)}, card at {bdf} is {hex(card_dev)} "
+                        f"(subsystem image {hex(rom_sub)} vs card "
+                        f"{hex(card_sub)}) — nvflash would refuse with "
+                        f"'ID mismatch'. Tick 'patch ids' to apply the "
+                        f"proven 2-byte identity patch to a COPY "
+                        f"(byte 136 -> card device low byte, u16 @140 -> "
+                        f"card subsystem_device) and flash that"}
+            patched, bad = _ifr_patch_ids(src, bdf)
+            if bad:
+                return {"ok": False, "error": f"id patch failed: {bad}"}
+            flash_file = patched
+            note = (f"patched copy flashed: {patched} "
+                    f"(devid {hex(rom_dev)}->{hex(card_dev)}, "
+                    f"subsys {hex(rom_sub)}->{hex(card_sub)})")
+    serial, _src2 = card_serial(bdf)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    pre, bad = inforom_backup_run(bdf, journal)
+    if bad:
+        return {"ok": False,
+                "error": f"refusing flash — InfoROM backup failed: {bad}"}
+    journal_append(journal, "inforom_flash", bdf=bdf, file=flash_file,
+                   step="flash")
+    if CFG["mock"]:
+        out, rc = "mock: inforom flash complete", 0
+    else:
+        out, rc = _nvflash_run([nvflash_bin(), *_nvflash_dev_args(bdf),
+                                "--auto", "--noconfirm",
+                                "--flashinforom", flash_file],
+                               INFOROM_FLASH_TIMEOUT_S)
+    verify = {"readback": None, "identical": False}
+    vpath = os.path.join(inforom_backups_dir(),
+                         f"{serial or 'noserial'}-{stamp}-verify.ifr")
+    if CFG["mock"]:
+        import shutil
+        shutil.copyfile(flash_file, vpath)
+    else:
+        out2, rc2 = _nvflash_run([nvflash_bin(), *_nvflash_dev_args(bdf),
+                                  "--saveinfo", vpath], VBIOS_SAVE_TIMEOUT_S)
+        if rc2 != 0 or not os.path.exists(vpath):
+            return {"ok": False,
+                    "error": "flash command finished but READBACK FAILED "
+                             f"(rc {rc2}) — read the card again before any "
+                             "further write",
+                    "output_tail": out + "\n--- readback ---\n" + out2,
+                    "backup": {"path": pre["path"], "md5": pre["md5"]}}
+    try:
+        verify = {"readback": vpath,
+                  "identical": md5_of(vpath) == md5_of(flash_file)}
+    except OSError as e:
+        verify = {"readback": vpath, "identical": False, "error": str(e)}
+    return {"ok": rc == 0 and verify["identical"],
+            "output_tail": out, "note": note,
+            "flashed_file": flash_file,
+            "backup": {"path": pre["path"], "md5": pre["md5"]},
+            "verify": verify, "post_verify": vb_post_verify(bdf)}
+
+
 # ---------------------------------------------------------------- self-update
 UPDATE = {"ts": 0.0, "res": None}          # 60 s cache, one ls-remote/min
 
@@ -4749,6 +5089,12 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/vbios/browse":
                 self._send(200, json.dumps(vbios_browse_api(qs.get("dir")),
                                            default=str), "application/json")
+            elif path == "/api/inforom/list":
+                self._send(200, json.dumps(inforom_list_api(qs.get("bdf")),
+                                           default=str), "application/json")
+            elif path == "/api/inforom/browse":
+                self._send(200, json.dumps(inforom_browse_api(qs.get("dir")),
+                                           default=str), "application/json")
             elif path == "/api/gpu":
                 self._send(200, json.dumps(gpu_info(qs.get("bdf")),
                                            default=str), "application/json")
@@ -4826,6 +5172,10 @@ class Handler(BaseHTTPRequestHandler):
                 resp = update_apply_api(body)
             elif path == "/api/vbios/flash":
                 resp = vbios_flash_api(body)
+            elif path == "/api/inforom/backup":
+                resp = inforom_backup_api(body)
+            elif path == "/api/inforom/flash":
+                resp = inforom_flash_api(body)
             elif path == "/api/bound_dump":
                 code, resp = bound_dump_api()
                 ulog(f"POST {path} -> HTTP {code} "
