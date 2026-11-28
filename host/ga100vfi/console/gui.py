@@ -2570,10 +2570,15 @@ LIVEBOOT = r"""
       <h3>VBIOS flash <span class="note">(post-DEVID phase — nvflash requires
         the nvidia kernel <b>MODULES UNLOADED</b> (nvidia, nvidia_uvm,
         nvidia_modeset, nvidia_drm — unbinding the device alone is not
-        enough); a board-id mismatch prompt from nvflash is <b>expected</b>
-        on a rebranded card and is auto-answered <code>y</code>. A verified
-        backup of the current VBIOS is always saved before a flash.)</span></h3>
+        enough); nvflash runs <code>--auto --overridesub --nopowerchk
+        --allowdowngrade</code> against the <b>selected GPU</b>
+        (<code>--pcisegbus</code>) — the subsystem-ID mismatch on a rebranded
+        card is <b>expected</b> and allowed by <code>--overridesub</code>.
+        A verified backup of the current VBIOS is always saved before a
+        flash.)</span></h3>
       <div class="frow">
+        <label class="note" for="vb-gpu">target GPU</label>
+        <select id="vb-gpu" title="nvflash targets this GPU (--pcisegbus); synced with the console-wide card selection"></select>
         <span class="pill" id="vb-driver">modules: …</span>
         <button class="btn danger" id="vb-unload" style="display:none">Unload nvidia modules</button>
         <span class="pill" id="vb-nvflash">nvflash: …</span>
@@ -4166,7 +4171,8 @@ LIVEBOOT = r"""
       : "";
     const f = $("vb-flash");
     f.disabled = !!reason;
-    f.title = reason || "backup (if not fresh) → nvflash -4 -5 " + vbRom.path;
+    f.title = reason || "backup (if not fresh) → nvflash --auto --overridesub " +
+      vbRom.path + (vbGpu() ? " @ " + vbGpu() : "");
     $("vb-unload").style.display =
       (vbNvLoaded.length || vbDriverBound) ? "" : "none";
     if (burnQueue.length) {   // warn, never refuse: flash is a separate phase
@@ -4174,9 +4180,31 @@ LIVEBOOT = r"""
         "note: burn queue holds " + burnQueue.length + " record(s) — flashing does not burn fuses";
     }
   }
+  const vbGpu = () => $("vb-gpu").value ||
+    localStorage.getItem("ga100.bdf") || "";
   async function vbRefresh() {
     try {
-      const j = await jget("/api/vbios/list");
+      // GPU picker: same card set the burn workspace lists; selection is
+      // the console-wide one (localStorage ga100.bdf) so the whole page
+      // always acts on ONE card.
+      try {
+        const gj = await jget("/api/gpus");
+        const sel = $("vb-gpu");
+        const gpus = gj.gpus || [];
+        const sig = gpus.map(g => g.bdf).join();
+        if (sel.dataset.sig !== sig) {
+          sel.dataset.sig = sig;
+          const prev = vbGpu();
+          sel.innerHTML = gpus.map(g =>
+            `<option value="${esc(g.bdf)}">${esc(g.bdf)} — ` +
+            `${esc(g.serial || "no serial")}${g.bdf === gj.default ? " (default)" : ""}</option>`
+          ).join("") || `<option value="">no GA100 found</option>`;
+          if (gpus.some(g => g.bdf === prev)) sel.value = prev;
+        }
+      } catch (e) {}
+      const j = await jget("/api/vbios/list" +
+                           (vbGpu() ? "?bdf=" + encodeURIComponent(vbGpu())
+                                    : ""));
       vbDriverBound = (j.driver && j.driver.bound) || null;
       vbNvLoaded = (j.driver && j.driver.loaded) || [];
       const dp = $("vb-driver");
@@ -4263,7 +4291,8 @@ LIVEBOOT = r"""
       $("vb-log").textContent = "saving current VBIOS (nvflash --save)…";
       try {
         const j2 = await jpost("/api/vbios/backup",
-                               {dir: j.dir, filename: $("vb-savefn").value.trim()});
+                               {dir: j.dir, filename: $("vb-savefn").value.trim(),
+                                bdf: vbGpu()});
         $("vb-log").textContent = j2.error
           ? j2.error
           : "backup saved + verified: " + j2.path + "\nmd5 " + j2.md5;
@@ -4274,6 +4303,10 @@ LIVEBOOT = r"""
     };
   }
   $("vb-pick").onclick = () => vbBrowse("", false);
+  $("vb-gpu").onchange = () => {
+    localStorage.setItem("ga100.bdf", $("vb-gpu").value);  // console-wide
+    vbRefresh();
+  };
   $("vb-refresh").onclick = vbRefresh;
   $("vb-unload").onclick = async () => {
     $("vb-log").textContent = "unloading nvidia stack…";
@@ -4294,10 +4327,12 @@ LIVEBOOT = r"""
       ? `\nNOTE: the burn queue holds ${burnQueue.length} record(s) — ` +
         `flashing does NOT burn fuses.`
       : "";
-    if (!confirm(`Flash ${vbRom.path} into the card with nvflash -4 -5?\n\n` +
+    if (!confirm(`Flash ${vbRom.path} into ${vbGpu() || "the default GPU"} ` +
+      `with nvflash --auto --overridesub?\n\n` +
       `This rewrites the SPI VBIOS — irreversible-ish (a bad flash needs a\n` +
-      `recovery boot). A board-id mismatch prompt from nvflash is EXPECTED\n` +
-      `on a rebranded card; the console auto-answers 'y'.\n` +
+      `recovery boot). The subsystem-ID mismatch on a rebranded card is\n` +
+      `EXPECTED and allowed via --overridesub; --auto runs nvflash without\n` +
+      `prompts.\n` +
       `A fresh backup is saved and verified first — the flash REFUSES if that\n` +
       `fails. The card may need a COLD BOOT (PSU off) to attach afterwards.${q}`)) return;
     const btn = $("vb-flash"); btn.disabled = true;

@@ -281,7 +281,16 @@ class VbiosTest(unittest.TestCase):
         argvs = [c["argv"] for c in calls]
         self.assertEqual(len(argvs), 2, argvs)          # save, then flash
         self.assertIn("--save", argvs[0])
-        self.assertEqual(argvs[1][1:], ["-4", "-5", self._rom])
+        # 5.867 model: NO legacy -4/-5 (they abort with 'Command format
+        # not recognized'); device selected by BDF; modern auto flags.
+        self.assertEqual(argvs[1][1:3],
+                         [argvs[0][1], S.VBIOS_AUTO_OPTS[0]])
+        self.assertIn("--overridesub", argvs[1])
+        self.assertNotIn("-4", argvs[1])
+        self.assertNotIn("-5", argvs[1])
+        self.assertEqual(argvs[1][-1], self._rom)       # rom last (update cmd)
+        self.assertTrue(any(a.startswith("--pcisegbus=") for a in argvs[0]),
+                        "backup must target the selected GPU too")
         self.assertNotIn("--protectoff", [a for c in argvs for a in c])
         self.assertTrue(argvs[0][0].endswith("nvflash"))  # vendored binary
 
@@ -294,7 +303,12 @@ class VbiosTest(unittest.TestCase):
         self.assertEqual(len(argvs), 3, argvs)
         self.assertIn("--save", argvs[0])
         self.assertIn("--protectoff", argvs[1])
-        self.assertEqual(argvs[2][1:], ["-4", "-5", self._rom])
+        self.assertTrue(any(a.startswith("--pcisegbus=") for a in argvs[1]),
+                        "protectoff must target the selected GPU too")
+        self.assertEqual(argvs[2][1:2], [argvs[0][1]])
+        self.assertIn("--auto", argvs[2])
+        self.assertNotIn("-4", argvs[2])
+        self.assertEqual(argvs[2][-1], self._rom)
         # prompts auto-answered 'y' on stdin
         self.assertTrue(calls[2]["input"].startswith("y\n"))
 
