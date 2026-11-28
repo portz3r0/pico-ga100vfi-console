@@ -2632,6 +2632,7 @@ LIVEBOOT = r"""
         <label class="checkline" title="apply the proven 2-byte identity patch to a COPY when the image device-id disagrees with the card">patch ids on mismatch</label>
         <input type="checkbox" id="ir-patchids">
         <button class="btn danger" id="ir-flash" disabled>⚡ Flash selected InfoROM</button>
+        <button class="btn" id="ir-ecc" title="gpu-unlock patch_inforom.py apply --enable-ecc: dry-run first, then flash; asks for a backup dir">🔐 Patch InfoROM (ECC)</button>
         <button class="btn" id="ir-refresh" title="re-read driver state, nvflash, backups, card ids">⟳</button>
       </div>
       <div class="note" id="ir-backupinfo" style="margin-top:6px"></div>
@@ -4576,6 +4577,33 @@ LIVEBOOT = r"""
                   : (j.error || "flash FAILED or readback differs — read the output above"),
              j.ok ? "okl" : "warn");
     } finally { irRefresh(); }
+  };
+  $("ir-ecc").onclick = async () => {
+    const bdir = prompt(
+      "Backup directory for the InfoROM backup (persistent storage — " +
+      "gpu-unlock patch_inforom.py --backup-dir).\nLeave empty for the " +
+      "console default (state dir /inforom-backups):",
+      localStorage.getItem("ga100.eccdir") || "");
+    if (bdir === null) return;                 // cancelled
+    localStorage.setItem("ga100.eccdir", bdir);
+    if (!confirm(`Patch InfoROM on ${irGpu() || "the default GPU"} with\n` +
+      `gpu-unlock patch_inforom.py apply --enable-ecc\n\n` +
+      `A --dry-run (backup + patch, no write) runs FIRST and the apply\n` +
+      `aborts if it fails. ECC activates at the next COLD BOOT (PSU off),\n` +
+      `verify after with nvidia-smi -q -d ECC.\n\nProceed?`)) return;
+    const btn = $("ir-ecc"); btn.disabled = true;
+    $("ir-log").textContent = "patch_inforom.py dry-run → apply (up to 300 s)…";
+    try {
+      const j = await jpost("/api/inforom/ecc",
+                            {bdf: irGpu(), backup_dir: bdir, confirm: true});
+      $("ir-log").textContent = (j.steps || []).map(s =>
+        "── " + s.step + " (rc " + s.rc + ") ──\n" + s.output).join("\n\n") +
+        (j.error ? "\n\n" + j.error : "") + (j.note ? "\n\n" + j.note : "");
+      irWarn(j.ok ? (j.dry_run ? "dry-run ok — nothing written"
+                                : "ECC patch applied — cold boot to activate")
+                  : (j.error || "apply FAILED — read the steps above"),
+             j.ok ? "okl" : "warn");
+    } finally { btn.disabled = false; }
   };
   irRefresh();
   setInterval(() => { if (!document.hidden) irRefresh(); }, 5000);

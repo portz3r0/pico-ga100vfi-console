@@ -3409,14 +3409,25 @@ _nvflash_version_cache: dict = {}
 
 def nvflash_bin():
     """nvflash to use: CFG nvflash_path override -> vendored
-    host/bin/nvflash -> system PATH."""
+    host/bin/nvflash(_linux) -> system PATH nvflash/nvflash_linux
+    (HiveOS ships it as nvflash_linux)."""
     if CFG["nvflash_path"]:
         return CFG["nvflash_path"]
-    vendored = os.path.join(os.path.dirname(os.path.dirname(
-        os.path.dirname(os.path.abspath(__file__)))), "bin", "nvflash")
-    if os.access(vendored, os.X_OK):
-        return vendored
-    return shutil.which("nvflash")
+    bindir = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__)))), "bin")
+    for name in ("nvflash", "nvflash_linux"):
+        vendored = os.path.join(bindir, name)
+        if os.access(vendored, os.X_OK):
+            return vendored
+    for name in ("nvflash", "nvflash_linux"):
+        w = shutil.which(name)
+        if w:
+            return w
+    for name in ("/hive/bin/nvflash_linux", "/hive/bin/nvflash",
+                 "/usr/bin/nvflash_linux"):
+        if os.access(name, os.X_OK):
+            return name
+    return None
 
 
 def md5_of(path):
@@ -4028,6 +4039,113 @@ def inforom_backup_api(body=None):
     if bad:
         return {"ok": False, "error": f"backup failed: {bad}"}
     return {"ok": True, "path": entry["path"], "md5": entry["md5"]}
+
+
+def _patch_inforom_script():
+    """Locate gpu-unlock's patch_inforom.py: explicit CFG path wins, then
+    the sibling gpu-unlock checkout next to the console tree's owner home
+    (bench-host layout: ~/nvidia/gpu-unlock/tools/patch_inforom.py), then
+    <rom_dir>/gpu-unlock/tools. Returns the path or None."""
+    cands = []
+    if CFG.get("patch_inforom_path"):
+        cands.append(os.path.expanduser(CFG["patch_inforom_path"]))
+    try:
+        import pwd
+        tree = os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__))))          # host/
+        home = pwd.getpwuid(os.stat(tree).st_uid).pw_dir
+    except Exception:
+        home = os.path.expanduser("~")
+    cands += [os.path.join(home, "nvidia", "gpu-unlock", "tools",
+                           "patch_inforom.py"),
+              os.path.join(home, "gpu-unlock", "tools", "patch_inforom.py"),
+              os.path.join(rom_dir(), "gpu-unlock", "tools",
+                           "patch_inforom.py")]
+    for c in cands:
+        if os.path.isfile(c):
+            return c
+    return None
+
+
+def inforom_ecc_api(body):
+    """POST /api/inforom/ecc — gpu-unlock patch_inforom.py apply
+    --enable-ecc (Zagitta's ECC provisioning flow). ALWAYS runs --dry-run
+    first (backup + patch, no write) and refuses to proceed if that
+    fails; then the real apply unless dry_run was requested. Guards:
+    confirm (apply only), modules unloaded + driver unbound (the script
+    itself demands it), script + nvflash present. Backups go to the
+    console's inforom-backups dir (persistent storage). ECC actually
+    takes effect at the next COLD BOOT; verify afterwards with
+    nvidia-smi -q -d ECC (ecc.mode.current/pending = Enabled)."""
+    body = body or {}
+    dry = bool(body.get("dry_run"))
+    if not dry and not body.get("confirm"):
+        return {"error": "confirm required — --enable-ecc writes the "
+                         "InfoROM EEN object (near-irreversible; ECC "
+                         "activates at the next cold boot)"}
+    bdf, err = resolve_target(body.get("bdf"))
+    if bdf is None:
+        return {"error": err}
+    loaded = nvidia_modules_loaded()
+    if loaded:
+        return {"error": "nvidia kernel modules loaded: " + ", ".join(loaded) +
+                         " — patch_inforom.py requires them UNLOADED "
+                         "(reboot into a blacklisted environment or use "
+                         "'Unload nvidia modules')"}
+    bound = driver_of(bdf)
+    if bound:
+        return {"error": f"driver '{bound}' is bound to {bdf} — unbind it "
+                         "before the ECC write"}
+    script = _patch_inforom_script()
+    if not script and not CFG["mock"]:
+        return {"error": "patch_inforom.py not found — set "
+                         "patch_inforom_path in the console config or put "
+                         "the gpu-unlock checkout next to the console tree"}
+    nv = nvflash_bin()
+    if not nv and not CFG["mock"]:
+        return {"error": "nvflash not found — the script needs it "
+                         "(--nvflash)"}
+    bdir = (body.get("backup_dir") or "").strip() or inforom_backups_dir()
+    bdir = os.path.expanduser(bdir)
+    try:
+        os.makedirs(bdir, exist_ok=True)
+    except OSError as e:
+        return {"error": f"backup dir unusable: {e}"}
+    if not os.access(bdir, os.W_OK):
+        return {"error": f"backup dir not writable: {bdir}"}
+    journal = _journal_path()
+    base = [sys.executable, script or "patch_inforom.py", "apply",
+            "--bdf", bdf, "--backup-dir", bdir]
+    if nv:
+        base += ["--nvflash", nv]
+    steps = []
+    journal_append(journal, "inforom_ecc", bdf=bdf, step="dry-run")
+    rc = 0
+    if CFG["mock"]:
+        steps.append({"step": "dry-run", "output": "mock: dry-run ok",
+                      "rc": 0})
+    else:
+        out, rc = _nvflash_run(base + ["--dry-run"], 300)
+        steps.append({"step": "dry-run", "output": out, "rc": rc})
+        if rc != 0:
+            return {"ok": False, "steps": steps,
+                    "error": "dry-run failed — NOTHING written; fix the "
+                             "cause (see output) before applying"}
+    if dry:
+        return {"ok": True, "dry_run": True, "steps": steps,
+                "note": "dry-run only — backup + patched image staged in "
+                        + bdir + ", card untouched"}
+    journal_append(journal, "inforom_ecc", bdf=bdf, step="apply")
+    if CFG["mock"]:
+        steps.append({"step": "apply", "output": "mock: ecc apply ok",
+                      "rc": 0})
+    else:
+        out, rc = _nvflash_run(base + ["--enable-ecc"], 300)
+        steps.append({"step": "apply", "output": out, "rc": rc})
+    return {"ok": rc == 0, "steps": steps,
+            "note": "ECC requests take effect at the next COLD BOOT "
+                    "(PSU off); verify with nvidia-smi -q -d ECC "
+                    "(ecc.mode.current/pending)"}
 
 
 def inforom_flash_api(body):
@@ -5176,6 +5294,8 @@ class Handler(BaseHTTPRequestHandler):
                 resp = inforom_backup_api(body)
             elif path == "/api/inforom/flash":
                 resp = inforom_flash_api(body)
+            elif path == "/api/inforom/ecc":
+                resp = inforom_ecc_api(body)
             elif path == "/api/bound_dump":
                 code, resp = bound_dump_api()
                 ulog(f"POST {path} -> HTTP {code} "
