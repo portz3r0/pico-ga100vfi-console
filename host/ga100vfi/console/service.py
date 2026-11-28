@@ -3525,15 +3525,19 @@ def vbios_browse_api(qdir):
             "dirs": dirs, "roms": _rom_dir_entries(d)}
 
 
-def vbios_list_api():
+def vbios_list_api(bdf=None):
     """GET /api/vbios/list — ROMs in the configured dir, saved backups
-    (newest first), driver state summary, nvflash resolution."""
+    (newest first), driver state summary, nvflash resolution. bdf = the
+    GPU the VBIOS card targets (per-card bound driver)."""
     if CFG["mock"]:
-        drv = {"bdf": CFG["bdf"], "bound": None,
+        drv = {"bdf": bdf or CFG["bdf"], "bound": None,
                "loaded": nvidia_modules_loaded(), "mock": True}
     else:
         st = driver_state()
         drv = {k: st[k] for k in ("bdf", "bound", "loaded")}
+        if bdf:
+            drv["bdf"] = bdf
+            drv["bound"] = driver_of(bdf)
     backups = []
     bd = vbios_backups_dir()
     try:
@@ -3588,6 +3592,26 @@ def _backup_sane(path):
     return None
 
 
+def _nvflash_dev_args(bdf):
+    """nvflash device selection (owner, 2026-11-28: the VBIOS section must
+    target the SELECTED GPU, not 'the first adapter'). 5.867 syntax:
+    --pcisegbus=<seg>:<bus>:<dev>.<func> — exactly our bdf format."""
+    return [f"--pcisegbus={bdf}"] if bdf else []
+
+
+# nvflash 5.867 command model (verified against host/bin/nvflash --help):
+# the legacy -4/-5 flags DO NOT EXIST in this build — passing them makes
+# nvflash print 'Command format not recognized' and drop into interactive
+# mode (the 2026-11-28 flash abort on bench-host). Modern equivalents:
+#   --auto            execute without user intervention (was -4)
+#   --overridesub     allow PCI subsystem ID mismatch (was -5) — REQUIRED
+#                     on a rebranded card (fused DEVID != ROM subsystem)
+#   --nopowerchk      skip power-connector check (CMP wiring vs A100 ROM)
+#   --allowdowngrade  permit sidegrade/downgrade ROM versions (retry-safe)
+VBIOS_AUTO_OPTS = ["--auto", "--overridesub", "--nopowerchk",
+                   "--allowdowngrade"]
+
+
 def vbios_backup_run(bdf, journal, dest_dir=None, filename=None):
     """nvflash --save into <state_dir>/vbios-backups/<serial>-<stamp>.rom,
     or into dest_dir/filename when the operator picked a save location in
@@ -3614,7 +3638,8 @@ def vbios_backup_run(bdf, journal, dest_dir=None, filename=None):
         if not nv:
             return None, ("nvflash not found — vendored host/bin/nvflash "
                           "missing and no nvflash_path/PATH entry")
-        out, rc = _nvflash_run([nv, "--save", path], VBIOS_SAVE_TIMEOUT_S)
+        out, rc = _nvflash_run([nv, *_nvflash_dev_args(bdf),
+                                "--save", path], VBIOS_SAVE_TIMEOUT_S)
         if rc != 0 or not os.path.exists(path):
             tail = "\n".join(out.splitlines()[-15:])
             return None, f"nvflash --save failed (rc {rc}):\n{tail}"
@@ -3651,7 +3676,7 @@ def vbios_backup_api(body=None):
     be a plain *.rom name; without them the backup goes to the internal
     backups dir (the flash's fresh-backup logic only trusts that dir)."""
     body = body or {}
-    bdf, err = resolve_target()
+    bdf, err = resolve_target(body.get("bdf"))
     if bdf is None:
         return {"error": err}
     dest_dir, filename = body.get("dir"), body.get("filename")
@@ -3742,8 +3767,8 @@ def vbios_flash_api(body):
         if CFG["mock"]:
             out, rc = "mock: protectoff done", 0
         else:
-            out, rc = _nvflash_run([nvflash_bin(), "--protectoff"],
-                                   VBIOS_SAVE_TIMEOUT_S)
+            out, rc = _nvflash_run([nvflash_bin(), *_nvflash_dev_args(bdf),
+                                    "--protectoff"], VBIOS_SAVE_TIMEOUT_S)
         if rc != 0:
             return {"ok": False, "error": "nvflash --protectoff failed — "
                     "flash NOT attempted", "output_tail": out,
@@ -3752,7 +3777,8 @@ def vbios_flash_api(body):
     if CFG["mock"]:
         out, rc = "mock: flash complete", 0
     else:
-        out, rc = _nvflash_run([nvflash_bin(), "-4", "-5", rom],
+        out, rc = _nvflash_run([nvflash_bin(), *_nvflash_dev_args(bdf),
+                                *VBIOS_AUTO_OPTS, rom],
                                VBIOS_FLASH_TIMEOUT_S)
     return {"ok": rc == 0, "output_tail": out,
             "protectoff": protectoff,
@@ -4605,7 +4631,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(driver_state(), default=str),
                            "application/json")
             elif path == "/api/vbios/list":
-                self._send(200, json.dumps(vbios_list_api(), default=str),
+                self._send(200, json.dumps(vbios_list_api(qs.get("bdf")),
+                                           default=str),
                            "application/json")
             elif path == "/api/vbios/browse":
                 self._send(200, json.dumps(vbios_browse_api(qs.get("dir")),
