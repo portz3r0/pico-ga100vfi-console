@@ -253,6 +253,17 @@ ARM_PENDING = (("EFP", EFP, 1),
 
 # FF record region (chain/block/value records; last record per block wins)
 FF_START, FF_END = 222, 487
+# FF DECODER WINDOW (evidence/100: decoder consumes 222-302 only; burns
+# outside are ignored. evidence/105-107: IFF_RECORD.start = 303 — rows
+# 303-507 execute as IFF boot-stream INSTRUCTIONS; writing an FF record
+# there ARMS an instruction (the 2026-11-28 18:49 DEVID burn at rows
+# 313/314 did exactly that and the card …075 stopped enumerating).
+# The boundary is CARD-DERIVED, not a constant: the first burned row
+# with bit5 set is the IFF terminator (the …075 canary at 303 moved the
+# boundary from the stock 488 to 303). ff_layout_from_occupied computes
+# ff_dec_end from the card's own rows; FF_DEC_END is only the fallback
+# for layouts built without values (legacy callers/tests).
+FF_DEC_END = 302
 
 MODULES = ["nvidia_drm", "nvidia_modeset", "nvidia_uvm", "nvidia"]
 BLACKLIST_FILE = "/etc/modprobe.d/ga100-fuse-blacklist.conf"
@@ -1280,16 +1291,29 @@ def ff_layout_from_occupied(occupied, values=None):
     while per-block placement still has every blank row after each block's
     own last record."""
     last_occ = max(occupied) if occupied else FF_START - 1
+    # Decoder boundary from the card's OWN rows (evidence/105, …075 brick
+    # 2026-11-28): the first burned row whose word has bit5 set is the IFF
+    # terminator — IFF_RECORD.start points there, the FF decoder consumes
+    # rows BELOW it, and rows from it up execute as pre-firmware IFF
+    # instructions. A stock card has no bit5 row in the region and keeps
+    # the full 222-487 window.
+    dec_end = FF_END
+    for r in sorted(occupied):
+        v = (values or {}).get(r)
+        if isinstance(v, int) and (v >> 5) & 1:
+            dec_end = r - 1
+            break
     tail = CFG["ff_tail_reserve"]
     sm = CFG["ff_sm_reserve"]
     zone_start = last_occ + 1 + CFG["ff_buffer"]
     sm_start = FF_END - tail - sm + 1
-    zone_end = sm_start - 1
+    zone_end = min(sm_start - 1, dec_end)
     global_zone_empty = zone_start > zone_end
     if global_zone_empty:
         zone_start = zone_end + 1
     return {
         "ff_start": FF_START, "ff_end": FF_END,
+        "ff_dec_end": dec_end,
         "occupied_count": len(occupied), "last_occupied": last_occ,
         "buffer": CFG["ff_buffer"], "sm_reserve": sm, "tail_reserve": tail,
         "burn_zone": [zone_start, zone_end],
@@ -1407,10 +1431,22 @@ def ff_policy(layout, row, mirror=False, value=None):
     issues = []
     L = layout
     zs, ze = L["burn_zone"]
+    dec_end = L.get("ff_dec_end", FF_DEC_END)
+    if not isinstance(dec_end, int):
+        dec_end = FF_DEC_END
     if row < FF_START or row > FF_END:
         issues.append(f"row {row} is outside the FF record region "
                       f"({FF_START}-{FF_END}) — record-format values in the "
                       f"main array / FPF region brick cards")
+    elif row > dec_end:
+        issues.append(f"row {row} is inside the IFF instruction stream "
+                      f"(this card's decoder boundary is row {dec_end}: the "
+                      f"first bit5-set row is IFF_RECORD.start, "
+                      f"evidence/105-107) — the FF decoder never reads it; "
+                      f"the word executes as a pre-firmware instruction at "
+                      f"every boot (the …075 brick: DEVID burned at "
+                      f"313/314, card stopped enumerating). Records belong "
+                      f"in {FF_START}-{dec_end}")
     else:
         if value is not None and (value >> 5) & 1:
             issues.append(f"value 0x{value:08X} has bit 5 set — that is the "
@@ -1497,14 +1533,21 @@ def rebrand_plan(sku, bdf=None):
     records = []
     taken = set()
     prev_row = FF_START - 1
+    dec_end = L.get("ff_dec_end", FF_DEC_END)
+    if not isinstance(dec_end, int):
+        dec_end = FF_DEC_END
     for name, value in rebrand_words(sku):
-        row = next((r for r in range(prev_row + 1, FF_END + 1)
+        row = next((r for r in range(prev_row + 1, dec_end + 1)
                     if r not in taken and not ff_policy(L, r, False, value)),
                    None)
         if row is None:
             return {"error": f"no legal FF row for {name} "
                              f"(0x{value:08X}) after row {prev_row} — "
-                             f"free space or shrink the queue"}
+                             f"decoder window rows {FF_START}-{dec_end} "
+                             f"are full on this card (boundary set by its "
+                             f"bit5 IFF terminator, evidence/105); a "
+                             f"record burned above {dec_end} arms an IFF "
+                             f"boot instruction and bricks the card"}
         taken.add(row)
         prev_row = row
         records.append({"row": row, "value": value, "old": 0,
