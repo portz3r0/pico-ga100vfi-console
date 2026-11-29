@@ -54,6 +54,16 @@ def test_unwritable_alarm_falls_back_to_warm_reboot(monkeypatch, tmp_path):
     assert procs == [["systemctl", "reboot"]]
 
 
+def test_mock_mode_never_reboots(monkeypatch, tmp_path):
+    """Regression: mock smoke-test rebooted the dev laptop 2026-11-29
+    because this endpoint lacked the mock guard."""
+    procs = _stub(monkeypatch, tmp_path)
+    monkeypatch.setitem(S.CFG, "mock", str(tmp_path / "dump.json"))
+    out = S.system_reboot_api({})
+    assert out["ok"] and out["mode"] == "mock"
+    assert procs == []
+
+
 if __name__ == "__main__":
     import pytest
     sys.exit(pytest.main([__file__, "-q"]))
