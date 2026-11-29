@@ -2986,6 +2986,18 @@ LIVEBOOT = r"""
     }
     return out;
   }
+  // manual-path presence: DIRECT rows by delta-bit containment, IFF rows by
+  // word containment in the dump — a manual step whose bits are NOT yet in
+  // this card's dump is PROPOSED (the plan wants it; it is not burned yet),
+  // exactly like the queueable FF words; already-set steps show ALREADY
+  // PRESENT and need no action.
+  function iffStepPresent(s) {
+    const rows = D.rows || {};
+    return s.rows.every((r, i) => {
+      const v = rows[String(r)];
+      return typeof v === "number" && ((v & s.words[i]) >>> 0) === (s.words[i] >>> 0);
+    });
+  }
   function renderPlan() {
     const el = document.getElementById("plan-rows");
     if (!el) return;
@@ -3000,6 +3012,7 @@ LIVEBOOT = r"""
     // ONE global allocation: walk queueable words in master order and consume
     // the allocator rows in exactly the order masterEntries added them.
     const rowOf = {}; let ai = burnQueue.length, noFree = 0, selN = 0, presN = 0, tot = 0;
+    let manualProposed = 0;
     const rowsTaken = [];
     for (const w of masterQueueable()) {
       tot++;
@@ -3012,13 +3025,6 @@ LIVEBOOT = r"""
       if (rowOf[w]) rowsTaken.push(rowOf[w].row);
       else if (asg) noFree++;
     }
-    const sum = document.getElementById("plan-summary");
-    sum.innerHTML = tot
-      ? `<b>${selN} of ${tot} queueable word(s) selected</b>` +
-        (presN ? ` · ${presN} already effective` : "") +
-        (rowsTaken.length ? ` · rows ${Math.min(...rowsTaken)}–${Math.max(...rowsTaken)}` : "") +
-        (noFree ? ` · <b class="bad">${noFree} NO FREE ROW</b>` : "")
-      : `<span class="note">no queueable words</span>`;
     let ph = `<table class="pbtable"><thead><tr><th></th><th>Word</th>` +
       `<th>Target row</th><th>Field</th><th>Effect</th><th>Confidence</th><th>Status</th><th></th></tr></thead><tbody>`;
     for (const g of groups) {
@@ -3060,29 +3066,42 @@ LIVEBOOT = r"""
             `<td><button class="btn" data-plan-add="${w}">+ queue</button></td></tr>`;
         } else if (e.kind === "direct") {
           const s = e.step, present = directStepPresent(s);
-          ph += `<tr class="pbrow"><td><span class="tag">MANUAL</span></td>` +
+          if (!present) manualProposed++;
+          ph += `<tr class="pbrow${present ? " pboff" : ""}"><td><span class="tag">MANUAL</span></td>` +
             `<td class="mono">+0x${s.delta.toString(16).toUpperCase()}</td>` +
             `<td class="note">rows ${s.rows.join(" + ")}</td>` +
             `<td class="note">FPF direct · ${esc(s.field)}</td>` +
             `<td class="note">set delta bits (mirror pair — burn both rows)</td>` +
             `<td>${conf(s.confidence)}</td>` +
-            `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>` : `<span class="note">—</span>`}</td>` +
+            `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>`
+                           : `<span class="tag prop-tag">PROPOSED — bits not in this card's dump</span>`}</td>` +
             `<td><span class="note">manual path</span></td></tr>`;
         } else {
-          const s = e.step;
-          ph += `<tr class="pbrow"><td><span class="tag">MANUAL</span></td>` +
+          const s = e.step, present = iffStepPresent(s);
+          if (!present) manualProposed++;
+          ph += `<tr class="pbrow${present ? " pboff" : ""}"><td><span class="tag">MANUAL</span></td>` +
             `<td class="mono">${s.words.map(hex).join("<br>")}</td>` +
             `<td class="note">rows ${s.rows.join(" + ")}</td>` +
             `<td class="note">IFF · ${esc(s.decode)}</td>` +
             `<td class="note">pre-firmware register write at boot</td>` +
             `<td>${conf(s.confidence)}</td>` +
-            `<td><span class="note">—</span></td>` +
+            `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>`
+                           : `<span class="tag prop-tag">PROPOSED — rows blank in this card's dump</span>`}</td>` +
             `<td><span class="note">manual path</span></td></tr>`;
         }
       }
     }
     ph += `</tbody></table>`;
     el.innerHTML = ph;
+    // summary AFTER the table loop: manualProposed is counted while rendering
+    const sum = document.getElementById("plan-summary");
+    sum.innerHTML = tot
+      ? `<b>${selN} of ${tot} queueable word(s) selected</b>` +
+        (presN ? ` · ${presN} already effective` : "") +
+        (manualProposed ? ` · <b class="warn">${manualProposed} manual step(s) PROPOSED</b>` : "") +
+        (rowsTaken.length ? ` · rows ${Math.min(...rowsTaken)}–${Math.max(...rowsTaken)}` : "") +
+        (noFree ? ` · <b class="bad">${noFree} NO FREE ROW</b>` : "")
+      : `<span class="note">no queueable words</span>`;
     el.querySelectorAll("[data-sel-word]").forEach(c => c.onchange = () => {
       setPlanWordSelected(+c.dataset.selWord, c.checked);
     });
