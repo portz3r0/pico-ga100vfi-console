@@ -1109,13 +1109,16 @@ def arm_window(rd, wr):
 
 
 def burn_execute(rd, wr, row, value, old, bdf, journal=None,
-                 ack_uncertain=False) -> dict:
+                 ack_uncertain=False, kind="ff") -> dict:
     """Guarded single-row burn mirroring ga100_burn.program per row.
     FF records (chain field bits 0-4 nonzero) burn TWO-STEP like operator:
     step A latches the word with chain bits cleared (chain=0 = inert),
     verifies, then step B ORs in only the chain bits and verifies — a
     partial landing never arms a record. Non-FF words (chain field 0)
-    keep the single latching write.
+    keep the single latching write. kind="direct" (main-array/FPF delta
+    rows <222) and kind="iff" (SS0/SS1 macro words) FORCE the single
+    write — razk burned those as single delta writes; the two-step split
+    is an FF-record hazard control only.
     Returns report dict. NEVER retries. Order: driver-unbound, journal
     uncertainty, GPIO19 preflight, window+arm, row read/old-match,
     fsync'd journal, EN=1 raise, GPIO19-high + TRIGGER bracket around
@@ -1180,7 +1183,7 @@ def burn_execute(rd, wr, row, value, old, bdf, journal=None,
         # (evidence 61 D4: single-write partial 0x201 = chain+block with
         # data 0x0000 unmasks dead FBPA22/23 — the Nov-24 brick). Non-FF
         # records (chain field 0: FPF/column writes) keep the single write.
-        chain = value & 0x1F
+        chain = (value & 0x1F) if kind == "ff" else 0
         targets = [value & ~0x1F, value] if chain else [value]
         expected = cur
         rep["steps"] = []
@@ -1502,6 +1505,114 @@ def ff_policy(layout, row, mirror=False, value=None):
         for issue in ff_policy(layout, mrow, False, value):
             issues.append(f"mirror {mrow}: {issue[0].lower()}{issue[1:]}")
     return issues
+
+
+# ------------------------------------------- direct (PLM) + IFF macro queue kinds
+# razk burned the PLM column-fuse pairs and the SS0/SS1 IFF macros in the
+# SAME campaign as the FF records, under the same window, with the RCHK
+# repair-array gate on the direct rows. The console queue now carries them
+# as kind="direct" / kind="iff" records; ff_policy stays the FF gate.
+IFF_MACRO_ROWS = (484, 485, 486, 487)   # SS0/SS1 WRITE_DW + value slots
+IFF_OPCODE_ROWS = (484, 486)            # WRITE_DW words (bit5 = stream start)
+
+
+def direct_policy(row, value, old, queued_rows):
+    """Main-array / FPF delta write (razk column-fuse steps): row <222, the
+    delta must be a pure bit-set with NO record-format low bits, and the
+    mirror pair partner must be queued too (rows 2/3, 6/7, 48/49 are
+    factory-mirrored — a half-pair burns divergent halves)."""
+    issues = []
+    if not 0 <= row < FF_START:
+        issues.append(f"direct row {row} is not < {FF_START}")
+    delta = (value & ~old) & 0xFFFFFFFF
+    if delta == 0:
+        issues.append(f"row {row}: delta is zero — nothing to burn")
+    if delta & 0x1F:
+        issues.append(f"row {row}: delta 0x{delta:08X} has record-format low "
+                      "bits (chain field) — direct writes set option bits "
+                      "only, never an FF record shape")
+    if (row ^ 1) not in queued_rows:
+        issues.append(f"row {row}: mirror pair partner row {row ^ 1} is not "
+                      "queued — direct pairs must burn together")
+    return issues
+
+
+def iff_policy(layout, row, value, ff_rows):
+    """SS0/SS1 IFF macro word: one of rows 484-487, bit 5 set (that IS the
+    point — it starts the IFF stream there), row blank, and every FF record
+    must sit BELOW it (the first bit5 row becomes IFF_RECORD.start; FF
+    records at or above it would stop being replayed)."""
+    issues = []
+    if row not in IFF_MACRO_ROWS:
+        issues.append(f"iff row {row} outside the macro slots "
+                      f"{IFF_MACRO_ROWS[0]}-{IFF_MACRO_ROWS[-1]}")
+    if row in IFF_OPCODE_ROWS and not (value >> 5) & 1:
+        issues.append(f"iff row {row}: value 0x{value:08X} has bit 5 clear — "
+                      "the WRITE_DW opcode words (484/486) carry the IFF "
+                      "stream-start bit; value words (485/487) do not")
+    if row in (layout.get("occupied_rows") or []):
+        issues.append(f"iff row {row} is occupied — macro slots must be blank")
+    below = [r for r in ff_rows if r >= row]
+    if below:
+        issues.append(f"FF record rows {sorted(set(below))} are at or above "
+                      f"iff row {row} — burning bit5 at {row} moves "
+                      "IFF_RECORD.start there and those FF records would "
+                      "never replay")
+    return issues
+
+
+def rir_live_columns(rd, wr):
+    """Columns targeted by VALID live RIR repair entries. RIR rows 512-519
+    are read under DEBUGCTRL=2 (executor context only — this function is
+    the sole DEBUGCTRL writer outside arm/window checks, and it restores
+    DEBUGCTRL=0 in a finally). 16-bit entries: entry&1 = valid,
+    entry>>2 = column (column = row*32+bit). Two passes, UNION: a read
+    flap must never hide a repair entry from the gate."""
+    dbg = rd(DEBUGCTRL)
+    if dbg != 0:
+        wr(DEBUGCTRL, 0)
+        time.sleep(0.05)
+    cols = {}
+    wr(DEBUGCTRL, 2)
+    time.sleep(0.05)
+    try:
+        for _pass in range(2):
+            for r in range(512, 520):
+                v = read_row_via(rd, wr, r)
+                for half in (v & 0xFFFF, (v >> 16) & 0xFFFF):
+                    if half & 1:
+                        cols.setdefault(half >> 2, (r, half))
+    finally:
+        wr(DEBUGCTRL, 0)
+        time.sleep(0.05)
+    return cols
+
+
+def rchk_gate(rd, wr, direct_recs):
+    """razk RCHK: every delta bit's column (row*32+bit) AND its pair-
+    partner column (col^1 — the undo-bit column, razk protected 20/21 and
+    28/29 as pairs) are protected; refuse the campaign when a live RIR
+    repair entry targets a protected column (burning into a repaired HBM
+    column is the repair-array collision razk's RCHK section exists for)."""
+    protected = {}
+    for rec in direct_recs:
+        delta = (rec["value"] & ~rec.get("old", 0)) & 0xFFFFFFFF
+        for b in range(32):
+            if (delta >> b) & 1:
+                col = rec["row"] * 32 + b
+                protected[col] = (rec["row"], b)
+                protected[col ^ 1] = (rec["row"], b)
+    try:
+        cols = rir_live_columns(rd, wr)
+    except Exception as e:
+        return {"ok": False, "error": f"RIR read failed — refusing direct "
+                f"burns blind: {e}", "protected": sorted(protected),
+                "hits": []}
+    hits = [{"column": c, "rir_row": cols[c][0], "rir_entry": cols[c][1],
+             "protected_by": {"row": protected[c][0], "bit": protected[c][1]}}
+            for c in sorted(cols) if c in protected]
+    return {"ok": not hits, "protected": sorted(protected), "hits": hits,
+            "live_repair_columns": sorted(cols)}
 
 
 # ---------------------------------------------------------------- task 69: A100 rebrand quick-add
@@ -2282,6 +2393,9 @@ def burn_api(body):
         return {"error": "row out of range or value not 32-bit"}
     if not (value & old) == old or value == old:
         return {"error": "not a pure 0->1 transition (new must be a superset of old)"}
+    kind = str(body.get("kind", "ff"))
+    if kind not in ("ff", "direct", "iff"):
+        return {"error": f"unknown record kind {kind!r}"}
     confirm = bool(body.get("confirm"))
     token = body.get("token")
     if confirm and not (token and ARM["token"] == token and
@@ -2297,9 +2411,20 @@ def burn_api(body):
     layout = ff_layout(bdf)
     if "error" in layout:
         return {"error": f"cannot scan FF region: {layout['error']}"}
-    issues = ff_policy(layout, row, bool(body.get("mirror")), value)
+    if kind == "ff":
+        issues = ff_policy(layout, row, bool(body.get("mirror")), value)
+    elif kind == "direct":
+        if not body.get("mirror"):
+            return {"error": "direct burns must include the mirror pair "
+                    "row (mirror=true) — half-pair burns diverge"}
+        partner = row + 1 if row % 2 == 0 else row - 1
+        issues = direct_policy(row, value, old, {row, partner})
+    else:
+        ff_occ = [r for r in (layout.get("occupied_rows") or [])
+                  if isinstance(r, int) and 222 <= r <= 487]
+        issues = iff_policy(layout, row, value, ff_occ)
     if issues:
-        return {"error": "burn placement policy: " + "; ".join(issues),
+        return {"error": f"{kind} placement policy: " + "; ".join(issues),
                 "policy": {"ok": False, "issues": issues, "layout": layout}}
     if not card_lock.acquire(timeout=1.0):
         return {"error": "card busy"}
@@ -2307,31 +2432,43 @@ def burn_api(body):
     ack = bool(body.get("ack_uncertain"))
     try:
         with Bar0(bdf) as bar:
-            # PLANE GATE re-check at burn time (server-side, never trust
-            # the panel's earlier preview): the record's data word feeds
-            # every logical field overlapping its block; refuse when it
-            # newly enables a unit the card's DEFECTIVE readout calls
-            # dead. ack_plane=true is the explicit operator override.
-            rows_set = {row}
-            if body.get("mirror"):
-                rows_set.add(row + 1 if row % 2 == 0 else row - 1)
             ro = ReadOnlyFuse(bar.rd32, bar.wr32)
-            en_sw = ro(EN_SW_OVERRIDE)
-            if en_sw != 0:
-                ro.wr(EN_SW_OVERRIDE, 0)
-                time.sleep(0.05)
-            try:
-                gate = _ff_plane_gate(_ff_pool(ro, ro.wr), rows_set,
-                                      value, ro)
-            finally:
+            if kind == "ff":
+                # PLANE GATE re-check at burn time (server-side, never trust
+                # the panel's earlier preview): the record's data word feeds
+                # every logical field overlapping its block; refuse when it
+                # newly enables a unit the card's DEFECTIVE readout calls
+                # dead. ack_plane=true is the explicit operator override.
+                rows_set = {row}
+                if body.get("mirror"):
+                    rows_set.add(row + 1 if row % 2 == 0 else row - 1)
+                en_sw = ro(EN_SW_OVERRIDE)
                 if en_sw != 0:
-                    ro.wr(EN_SW_OVERRIDE, en_sw)
+                    ro.wr(EN_SW_OVERRIDE, 0)
                     time.sleep(0.05)
-            if gate["blocking"] and not body.get("ack_plane"):
-                return {"error": "plane gate: " + gate["reason"],
-                        "plane": gate}
+                try:
+                    gate = _ff_plane_gate(_ff_pool(ro, ro.wr), rows_set,
+                                          value, ro)
+                finally:
+                    if en_sw != 0:
+                        ro.wr(EN_SW_OVERRIDE, en_sw)
+                        time.sleep(0.05)
+                if gate["blocking"] and not body.get("ack_plane"):
+                    return {"error": "plane gate: " + gate["reason"],
+                            "plane": gate}
+            if kind == "direct":
+                # razk RCHK: refuse to burn a direct delta bit whose column
+                # (or pair-partner column) is targeted by a live RIR repair
+                # entry — HBM repair-array collision.
+                rgate = rchk_gate(bar.rd32, bar.wr32,
+                                  [{"row": row, "value": value, "old": old}])
+                if not rgate["ok"]:
+                    return {"error": rgate.get("error") or
+                            "RCHK: a live RIR repair entry targets a "
+                            "protected column of a direct delta bit",
+                            "rchk": rgate}
             rep = burn_execute(bar.rd32, bar.wr32, row, value, old, bdf=bdf,
-                               journal=journal, ack_uncertain=ack)
+                               journal=journal, ack_uncertain=ack, kind=kind)
             if rep.get("journal_uncertain"):
                 rep["error"] = ("uncertain burn state — resolve journal; "
                                 "re-send with ack_uncertain=true to proceed")
@@ -2340,7 +2477,7 @@ def burn_api(body):
                 mrow = row + 1 if row % 2 == 0 else row - 1
                 rep["mirror"] = burn_execute(bar.rd32, bar.wr32, mrow, value,
                                              old, bdf=bdf, journal=journal,
-                                             ack_uncertain=ack)
+                                             ack_uncertain=ack, kind=kind)
                 if rep["mirror"].get("journal_uncertain"):
                     rep["mirror"]["error"] = ("uncertain burn state — resolve "
                                               "journal; re-send with "
@@ -2612,7 +2749,8 @@ def _burn_records_in_window(bar, records, bdf, params, stats):
             rec["row"], rec["value"],
             rec.get("old", 0), bdf=bdf,
             journal=journal,
-            ack_uncertain=bool(params.get("ack_uncertain")))
+            ack_uncertain=bool(params.get("ack_uncertain")),
+            kind=rec.get("kind", "ff"))
         res = rrep.get("result")
         glog(f"    row {rec['row']}: {res}")
         stats["burned"].append({"row": rec["row"], "result": res})
@@ -2956,25 +3094,62 @@ def glitch_start(body):
                 row = int(rec["row"])
                 value = int(str(rec["value"]), 0)
                 old = int(str(rec.get("old", "0")), 0)
+                kind = str(rec.get("kind", "ff"))
             except (KeyError, ValueError):
                 return {"error": f"bad record: {rec}"}
+            if kind not in ("ff", "direct", "iff"):
+                return {"error": f"row {row}: unknown record kind {kind!r}"}
             if not (0 <= row <= 487) or not (0 <= value <= 0xFFFFFFFF):
                 return {"error": f"record out of range: row {row}"}
             if (value & old) != old or value == old:
                 return {"error": f"row {row}: not a pure 0->1 transition"}
-            records.append({"row": row, "value": value, "old": old})
+            records.append({"row": row, "value": value, "old": old,
+                            "kind": kind})
             if rec.get("mirror"):
                 m = row + 1 if row % 2 == 0 else row - 1
-                records.append({"row": m, "value": value, "old": old})
+                records.append({"row": m, "value": value, "old": old,
+                                "kind": kind})
         layout = ff_layout(params["bdf"])
         if "error" in layout:
             return {"error": "cannot scan FF region: " + layout["error"]}
-        for rec in recs:
-            rec_value = int(str(rec["value"]), 0)
-            issues = ff_policy(layout, int(rec["row"]),
-                               bool(rec.get("mirror")), rec_value)
+        # razk burn order: PLM column fuses first, FF ascending, IFF macros
+        # LAST — enforced: no non-iff record may follow an iff record.
+        kinds = [r["kind"] for r in records]
+        if "iff" in kinds:
+            tail = [k for k in kinds[kinds.index("iff"):] if k != "iff"]
+            if tail:
+                return {"error": "burn order: iff macro records must be the "
+                        "LAST records in the queue (razk order: PLM first, "
+                        "FF ascending, IFF last)"}
+        ff_rows = [r["row"] for r in records if r["kind"] == "ff"]
+        direct_rows = {r["row"] for r in records if r["kind"] == "direct"}
+        for rec in records:
+            if rec["kind"] == "ff":
+                issues = ff_policy(layout, rec["row"], False, rec["value"])
+            elif rec["kind"] == "direct":
+                issues = direct_policy(rec["row"], rec["value"], rec["old"],
+                                       direct_rows)
+            else:
+                issues = iff_policy(layout, rec["row"], rec["value"], ff_rows)
             if issues:
-                return {"error": "burn placement policy: " + "; ".join(issues)}
+                return {"error": f"{rec['kind']} placement policy: "
+                        + "; ".join(issues)}
+        if direct_rows:
+            # razk RCHK: a live RIR repair entry must not target a protected
+            # column of any direct delta bit (HBM repair-array collision).
+            # Executor context: DEBUGCTRL=2 RIR read, restored.
+            try:
+                with Bar0(params["bdf"]) as bar:
+                    gate = rchk_gate(bar.rd32, bar.wr32,
+                                     [r for r in records
+                                      if r["kind"] == "direct"])
+            except Exception as e:
+                return {"error": f"RCHK: cannot read the RIR array: {e} — "
+                        "refusing direct burns blind"}
+            if not gate["ok"]:
+                return {"error": gate.get("error") or
+                        "RCHK: a live RIR repair entry targets a protected "
+                        "column of a direct delta bit", "rchk": gate}
     glitch_stop.clear()
     with glitch_lock:
         if GLITCH["running"]:        # re-check: validation above released the
