@@ -564,7 +564,6 @@ HTML = r"""<!DOCTYPE html>
     <span><i class="sw dead"></i>defective silicon (never usable)</span>
   </div>
   <div class="card" id="tpcmap"></div>
-  <div class="card" id="proposed-burns" style="display:none"></div>
   </div><!-- /#dumpwrap: dimmed + labelled when the shown dump is not the present card -->
 
   <h2>Shadow registers</h2>
@@ -2434,22 +2433,26 @@ LIVEBOOT = r"""
       <div id="gb-previewresult" class="note" style="margin-top:6px"></div>
       <div id="gb-checkresult" class="note"></div>
       <div class="frow" style="margin-top:10px">
-        <span class="note">To burn: queue this row (or use Suggested burns) and use <b>Arm &amp; burn queue</b> below.</span>
+        <span class="note">To burn: queue this row (or use the Master burn plan) and use <b>Arm &amp; burn queue</b> below.</span>
         <span class="pill warnl" id="gb-editwarn" style="display:none">payload edited — re-check</span>
       </div>
     </div>
     <div class="card" id="gb-plan" style="margin-top:12px">
-      <h3>Suggested burns — minimum common unlock</h3>
-      <div class="note" style="margin-bottom:8px">Derived from <b>this card's own defect
-      masks</b> (loaded dump): every disabled-but-healthy unit is re-enabled in one pass.
-      Minimum common set: <b>GPC 1 word + FBP 1 word + FBPA 2 words = 4 words</b>
-      (optional DEVID identity change adds 2). Queued records burn together inside
+      <h3>Master burn plan — full unlock, one sequence</h3>
+      <div class="note" style="margin-bottom:8px">The <b>single</b> burn list: every
+      recommended burn (PLM direct rows, compute unlock, Gen4 permanent, SS0/SS1 IFF
+      macros) in <b>one deduplicated table, one global row allocation, correct burn
+      order</b> — column fuses first, FF records ascending, IFF macros last. Chain-1
+      words are recomputed from <b>this card's own defect readouts</b> (never another
+      card's sample); already-effective words (last-wins) default OFF. Target rows come
+      from the SAME allocator the queue uses, allocated once over the whole plan —
+      no two sections can claim the same row. Queued records burn together inside
       <b>one</b> Goldilocks window.</div>
       <div id="plan-rows"></div>
       <div class="frow" style="margin-top:8px">
-        <button class="btn" id="plan-sel-all" title="tick every word">select all</button>
-        <button class="btn" id="plan-sel-none" title="untick every word">select none</button>
-        <button class="btn go" id="plan-queue-all">⤓ Queue all needed records</button>
+        <button class="btn" id="plan-sel-all" title="tick every queueable word">select all</button>
+        <button class="btn" id="plan-sel-none" title="untick every queueable word">select none</button>
+        <button class="btn go" id="plan-queue-all">⤓ Queue the full plan</button>
         <span class="pill" id="plan-summary">…</span>
       </div>
       <div class="frow" style="margin-top:10px; align-items:end">
@@ -2486,26 +2489,6 @@ LIVEBOOT = r"""
           <span class="note"><b class="bad">NO FREE ROW FOR BLOCK N</b> — no blank row exists after that block's last record; free space or shrink the queue.</span>
         </div>
       </details>
-    </div>
-    <div class="card" id="gb-advanced" style="margin-top:12px">
-      <h3>Advanced unlocks — optional, tested permanent unlocks</h3>
-      <div class="note" style="margin-bottom:8px">Permanent unlocks with a
-      <b>TESTED</b> badge (scope: EXTERNAL = proven on cards outside this
-      fleet, INTERNAL = confirmed on our own cards). <b class="warn">
-      Irreversible OTP writes — NOT derived from this card's defect
-      masks:</b> the data words carry the tested cards' defect masks; check
-      them against this card before burning.
-      PROPOSED rows are placement candidates from the same allocator the
-      queue uses. DIRECT rows (&lt;222) and IFF words (bit 5 set) are
-      outside the queue's FF-record path (burn accepts FF records at rows
-      222–487 only) — <b>manual burn path</b>. Confidence: VERIFIED =
-      field mapping documented in repo evidence / GA100 hwref; UNVERIFIED
-      = attribution inferred, unresolved.</div>
-      <div class="frow" style="margin-bottom:6px">
-        <button class="btn" id="adv-sel-all" title="tick every FF word">select all FF words</button>
-        <button class="btn" id="adv-sel-none" title="untick every FF word">select none</button>
-      </div>
-      <div id="adv-rows"></div>
     </div>
     <div class="card" id="gb-campaign" style="margin-top:12px">
       <h3>Glitch campaign</h3>
@@ -2779,8 +2762,7 @@ LIVEBOOT = r"""
     renderProposedBurns();   // keep the INTENDED-state panel in step
   }
   function setAllPlanWordsSelected(on) {
-    for (const p of suggestPlan())
-      for (const w of (p.pair ? p.words : [p.word])) planSel[String(w >>> 0)] = on;
+    for (const w of masterQueueable()) planSel[String(w)] = on;
     renderQueue();
     renderProposedBurns();
   }
@@ -2934,75 +2916,187 @@ LIVEBOOT = r"""
     // from the selected card instead of burning a previous card's sample.
     return out;
   }
+  // ---- Master burn plan: ONE deduplicated sequence, ONE global allocation ----
+  // The three former proposal cards (INTENDED proposed burns / minimum common
+  // unlock / advanced unlocks) each ran their OWN allocator starting at the
+  // first blank row, so every card displayed the SAME target rows for
+  // different words and queueing from two cards could double-queue the same
+  // word (the advanced path had no dedup). The master plan is the single
+  // list: razk burn order — PLM column fuses first (manual, direct rows
+  // <222), chain-1 FF records ascending (recomputed per-die via advEffWord),
+  // chain-2 Gen4 words, SS0/SS1 IFF macros LAST (manual). Queueable = FF
+  // words only (the queue burns FF records at rows 222–487); direct/IFF
+  // steps render as MANUAL rows so the full sequence is visible in one place.
+  function masterGroups() {
+    suggestPlan();   // builds window.__perDieTargets (per-die chain-1 words)
+    const byId = id => ADVANCED.find(a => a.id === id) || {steps: []};
+    const comp = byId("compute-unlock");
+    return [
+      {title: "1 · PLM unlock — FPF direct rows (manual path, burn FIRST)",
+       note: "Direct OTP rows &lt;222 — outside the FF queue; burn via the manual burn path (razk order: column fuses first).",
+       entries: byId("plm-unlock").steps.map(s => ({kind: "direct", step: s}))},
+      {title: "2 · Compute unlock — chain-1 FF records (recomputed from THIS card)",
+       note: "Ascending block order = FF replay order (last record per block wins). Words derive from THIS card's defect readouts; a field with no readout carries the card's current bits.",
+       entries: comp.steps.filter(s => s.kind === "ff").map(s => ({kind: "ff", word: advEffWord(s) >>> 0, step: s}))},
+      {title: "3 · PCIe Gen4 permanent — chain-2 FF records",
+       note: "Tested config words (chain 2) — not defect-derived; burn after the compute-unlock records.",
+       entries: byId("gen4-permanent").steps.map(s => ({kind: "ff", word: s.value >>> 0, step: s}))},
+      {title: "4 · SS0/SS1 speed macros — IFF rows (manual path, burn LAST)",
+       note: "IFF instruction words (bit 5 set) — outside the FF queue; burn via the manual path after all FF records.",
+       entries: comp.steps.filter(s => s.kind === "iff").map(s => ({kind: "iff", step: s}))},
+    ];
+  }
+  function masterQueueable() {   // queueable FF words in burn order, deduplicated
+    const out = [], seen = new Set();
+    for (const g of masterGroups()) for (const e of g.entries)
+      if (e.kind === "ff" && !seen.has(e.word)) { seen.add(e.word); out.push(e.word); }
+    return out;
+  }
+  function masterEntries() {     // allocator input: queue + selected unqueued master words, in order
+    const mirror = document.getElementById("gb-mirror").checked;
+    const entries = burnQueue.map(q => ({word: q.word, mirror: !!q.mirror, customRow: q.customRow}));
+    const queued = new Set(burnQueue.map(q => q.word >>> 0));
+    for (const w of masterQueueable())
+      if (planWordSelected(w) && !queued.has(w)) entries.push({word: w, mirror});
+    return {entries, queued};
+  }
+  // last-wins current data per (chain, block) from the loaded dump
+  function masterCurrent() {
+    const cur = {1: {}, 2: {}}, de = ffDecEnd();
+    for (const k of Object.keys(D.rows || {})) {
+      const r = +k, v = D.rows[k];
+      if (typeof v !== "number" || v === 0 || v === 0xFFFFFFFF || r < 222 || r > de) continue;
+      const f = ffDecode(v);
+      if (!f.iff && (f.ch === 1 || f.ch === 2)) cur[f.ch][f.blk] = f.data;
+    }
+    return cur;
+  }
+  // units a data-word change flips in the disable-mask direction (1→0 = enable)
+  function masterDeltaUnits(blk, fromData, toData) {
+    const lo = blk * 16, out = [];
+    for (const [name, gb, w] of FF_CAT) {
+      const a = Math.max(gb, lo), b = Math.min(gb + w, lo + 16);
+      for (let i = a; i < b; i++) {
+        const d = i - lo;
+        if (((fromData >> d) & 1) && !((toData >> d) & 1))
+          out.push(name.startsWith("TPC_GPC")
+            ? name.split("_")[1] + "·TPC" + (i - gb)
+            : name.replace("_DISABLE", "") + (i - gb));
+      }
+    }
+    return out;
+  }
   function renderPlan() {
     const el = document.getElementById("plan-rows");
+    if (!el) return;
     if (!D.shadow) { el.innerHTML = `<span class="note">load a dump first</span>`; return; }
-    const plan = suggestPlan();
-    // task 30: name the concrete target rows through the SAME allocator the
-    // queue uses — over the current queue plus the SELECTED plan words in
-    // queue order and the mirror setting "Queue all" will read — so the
-    // rows shown ARE the rows the queue will assign (proposal == queue by
-    // construction). task 32: unselected words show no row and are not
-    // allocated, exactly as queuePlanRecords skips them.
-    const mirror = document.getElementById("gb-mirror").checked;
-    const selWords = [];
-    for (const p of plan) for (const w of (p.pair ? p.words : [p.word]))
-      if (planWordSelected(w)) selWords.push(w);
-    const entries = burnQueue.map(q => ({word: q.word, mirror: !!q.mirror, customRow: q.customRow}));
-    for (const w of selWords) if (!burnQueue.some(q => q.word === w)) entries.push({word: w, mirror});  // task 35e: one word, one row
+    const groups = masterGroups();
+    const {entries, queued} = masterEntries();
     const asg = assignRows(entries);
-    let ai = burnQueue.length;   // index of the plan's first SELECTED word
-    const needed = plan.length;
-    document.getElementById("plan-summary").innerHTML = needed
-      ? `<b>${selWords.length} of ${plan.reduce((a, p) => a + (p.pair ? 2 : 1), 0)} word(s) selected</b>` +
-        ` in ${needed} record group(s)`
-      : `<b class="ok">masks already equal to defective — this card needs no unlock burns</b>`;
-    // task 35e: same table shape as the INTENDED-state proposed panel.
-    let ph = `<table class="pbtable"><thead><tr><th></th><th>Burn</th><th>Word</th>` +
-      `<th>Target row</th><th>Field</th><th>Effect</th><th>Status</th><th></th></tr></thead><tbody>`;
-    for (const p of plan) {
-      const words = p.pair ? p.words : [p.word];
-      words.forEach((w, wi) => {
-        const f = ffEffect(w);
-        const st = lastWinsStatus(w);
-        const on = planWordSelected(w);
-        const inQ = burnQueue.some(q => q.word === w);
-        const a = on && !inQ ? (asg ? asg.rows[ai++] : null) : null;
-        const hexw = "0x" + w.toString(16).toUpperCase().padStart(8, "0");
-        const rowCell =
-          !on ? `<span class="note">not selected</span>`
-          : inQ ? `<span class="note">in queue — row shown there</span>`
-          : !asg ? `<span class="note">rows pending</span>`
-          : a === null ? `<b class="bad">NO FREE ROW (block ${ffDecode(w).blk})</b>`
-          : `<b data-planrow="${a.row}${a.mirror ? "+" + (a.row + 1) : ""}">row ${a.row}${a.mirror ? ` + mirror ${a.row + 1}` : ""}</b>`;
-        const statusCell =
-          st && st.state === "present" ? `<span class="tag ok-tag">ALREADY PRESENT (row ${st.row})</span>`
-          : st && st.state === "superseded" ? `<span class="tag prop-tag">SUPERSEDED at row ${st.byRow}</span>`
-          : `<span class="note">—</span>`;
-        ph += `<tr class="pbrow${on ? "" : " pboff"}">` +
-          `<td><input type="checkbox" class="psel" data-sel-word="${w}"${on ? " checked" : ""} ` +
-            `title="include this word in the queue"></td>` +
-          (wi === 0 ? `<td rowspan="${words.length}"><b>${esc(p.label)}</b><br>` +
-            `<span class="note">${esc(p.recs)}</span></td>` : "") +
-          `<td class="mono">${hexw}</td>` +
-          `<td>${rowCell}</td>` +
-          `<td class="note">${esc(f.key)}</td>` +
-          (wi === 0 ? `<td rowspan="${words.length}" class="note">${esc(p.effect)}</td>` : "") +
-          `<td>${statusCell}</td>` +
-          `<td><button class="btn" data-plan-add="${w}">+ queue</button></td></tr>`;
-      });
+    const cur = masterCurrent();
+    const hex = w => "0x" + (w >>> 0).toString(16).toUpperCase().padStart(8, "0");
+    const hex16 = v => "0x" + (v & 0xFFFF).toString(16).toUpperCase().padStart(4, "0");
+    const conf = c => `<span class="tag ${c === "VERIFIED" ? "ok-tag" : "prop-tag"}">${c}</span>`;
+    // ONE global allocation: walk queueable words in master order and consume
+    // the allocator rows in exactly the order masterEntries added them.
+    const rowOf = {}; let ai = burnQueue.length, noFree = 0, selN = 0, presN = 0, tot = 0;
+    const rowsTaken = [];
+    for (const w of masterQueueable()) {
+      tot++;
+      const st = lastWinsStatus(w);
+      if (st && st.state === "present") presN++;
+      if (!planWordSelected(w)) continue;
+      selN++;
+      if (queued.has(w)) continue;
+      rowOf[w] = asg ? asg.rows[ai++] : undefined;
+      if (rowOf[w]) rowsTaken.push(rowOf[w].row);
+      else if (asg) noFree++;
+    }
+    const sum = document.getElementById("plan-summary");
+    sum.innerHTML = tot
+      ? `<b>${selN} of ${tot} queueable word(s) selected</b>` +
+        (presN ? ` · ${presN} already effective` : "") +
+        (rowsTaken.length ? ` · rows ${Math.min(...rowsTaken)}–${Math.max(...rowsTaken)}` : "") +
+        (noFree ? ` · <b class="bad">${noFree} NO FREE ROW</b>` : "")
+      : `<span class="note">no queueable words</span>`;
+    let ph = `<table class="pbtable"><thead><tr><th></th><th>Word</th>` +
+      `<th>Target row</th><th>Field</th><th>Effect</th><th>Confidence</th><th>Status</th><th></th></tr></thead><tbody>`;
+    for (const g of groups) {
+      ph += `<tr class="pbrow"><td colspan="8" style="background:var(--muted,#1c1c1c)">` +
+        `<b>${g.title}</b><br><span class="note">${g.note}</span></td></tr>`;
+      for (const e of g.entries) {
+        if (e.kind === "ff") {
+          const w = e.word, f0 = ffDecode(w), st = lastWinsStatus(w);
+          const on = planWordSelected(w), inQ = queued.has(w);
+          const curD = (cur[f0.ch] || {})[f0.blk] ?? 0;
+          const re = masterDeltaUnits(f0.blk, curD, f0.data);
+          const mk = masterDeltaUnits(f0.blk, f0.data, curD);
+          const carried = (window.__perDieCarried || {})[f0.blk];
+          let eff = `data ${hex16(curD)} → ${hex16(f0.data)}`;
+          if (re.length) eff += ` — re-enables ${re.join(", ")}`;
+          if (mk.length) eff += ` · masks ${mk.join(", ")}`;
+          if (!re.length && !mk.length) eff += " — no field change vs current";
+          if (carried) eff += ` (carried: ${carried.join(", ")})`;
+          const a = on && !inQ ? rowOf[w] : null;
+          const rowCell =
+            !on ? `<span class="note">not selected</span>`
+            : inQ ? `<span class="note">in queue — row shown there</span>`
+            : !asg ? `<span class="note">rows pending</span>`
+            : a === null || a === undefined ? `<b class="bad">NO FREE ROW (block ${f0.blk})</b>`
+            : `<b data-planrow="${a.row}${a.mirror ? "+" + (a.row + 1) : ""}">row ${a.row}${a.mirror ? ` + mirror ${a.row + 1}` : ""}</b>`;
+          const statusCell =
+            st && st.state === "present" ? `<span class="tag ok-tag">ALREADY PRESENT (row ${st.row})</span>`
+            : st && st.state === "superseded" ? `<span class="tag prop-tag">SUPERSEDED at row ${st.byRow}</span>`
+            : `<span class="note">—</span>`;
+          ph += `<tr class="pbrow${on ? "" : " pboff"}">` +
+            `<td><input type="checkbox" class="psel" data-sel-word="${w}"${on ? " checked" : ""} ` +
+              `title="include this word in the queue"></td>` +
+            `<td class="mono">${hex(w)}</td>` +
+            `<td>${rowCell}</td>` +
+            `<td class="note">ch${f0.ch} blk${f0.blk} · ${esc(e.step.field || "")}</td>` +
+            `<td class="note">${esc(eff)}</td>` +
+            `<td>${conf(e.step.confidence || "UNVERIFIED")}</td>` +
+            `<td>${statusCell}</td>` +
+            `<td><button class="btn" data-plan-add="${w}">+ queue</button></td></tr>`;
+        } else if (e.kind === "direct") {
+          const s = e.step, present = directStepPresent(s);
+          ph += `<tr class="pbrow"><td><span class="tag">MANUAL</span></td>` +
+            `<td class="mono">+0x${s.delta.toString(16).toUpperCase()}</td>` +
+            `<td class="note">rows ${s.rows.join(" + ")}</td>` +
+            `<td class="note">FPF direct · ${esc(s.field)}</td>` +
+            `<td class="note">set delta bits (mirror pair — burn both rows)</td>` +
+            `<td>${conf(s.confidence)}</td>` +
+            `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>` : `<span class="note">—</span>`}</td>` +
+            `<td><span class="note">manual path</span></td></tr>`;
+        } else {
+          const s = e.step;
+          ph += `<tr class="pbrow"><td><span class="tag">MANUAL</span></td>` +
+            `<td class="mono">${s.words.map(hex).join("<br>")}</td>` +
+            `<td class="note">rows ${s.rows.join(" + ")}</td>` +
+            `<td class="note">IFF · ${esc(s.decode)}</td>` +
+            `<td class="note">pre-firmware register write at boot</td>` +
+            `<td>${conf(s.confidence)}</td>` +
+            `<td><span class="note">—</span></td>` +
+            `<td><span class="note">manual path</span></td></tr>`;
+        }
+      }
     }
     ph += `</tbody></table>`;
-    el.innerHTML = ph + (plan.length ? "" :
-      `<span class="note">no records needed — disable masks already match the card's defects</span>`);
+    el.innerHTML = ph;
     el.querySelectorAll("[data-sel-word]").forEach(c => c.onchange = () => {
       setPlanWordSelected(+c.dataset.selWord, c.checked);
     });
     el.querySelectorAll("[data-plan-add]").forEach(b => b.onclick = () => {
-      queueAdd(+b.dataset.planAdd, "suggested");
+      queueAdd(+b.dataset.planAdd, "master plan");
     });
   }
   function queueAdd(word, src, customRow, mirror) {
+    // one word, one row — a duplicate word would burn a second blank row
+    // with the same value and steal it from the correction budget.
+    if (!customRow && burnQueue.some(q => (q.word >>> 0) === (word >>> 0))) {
+      note(`word 0x${(word >>> 0).toString(16).toUpperCase()} is already in the queue — one word, one row`, "warnl");
+      return;
+    }
     burnQueue.push({ word, src, customRow, mirror: !!mirror });
     renderQueue();
   }
@@ -3299,28 +3393,22 @@ LIVEBOOT = r"""
                                     mirror: r.mirror}));
   }
   function queuePlanRecords() {
-    // single queue path for the planner's records: used by "Queue all needed
-    // records" here AND by the INTENDED-state "Queue these burns" button
-    // (task 26) — same records, no divergence. task 32: only the SELECTED
-    // words are queued (selection shared with the proposed panel); already-
-    // present words the user re-checked queue anyway and the queue row
-    // carries the "already present — likely no-op" warn tag. Mirror follows
+    // single queue path for the master plan: queues every SELECTED queueable
+    // word in master burn order (PLM/IFF manual steps are not queueable),
+    // skipping words already in the queue — one word, one row. Mirror follows
     // the burn form's "burn mirror row too" setting — the same setting the
-    // proposal panel reads — so the queued rows equal the proposed rows.
+    // plan table reads — so the queued rows equal the proposed rows.
     const mirror = document.getElementById("gb-mirror").checked;
     let n = 0;
-    for (const p of suggestPlan()) for (const w of (p.pair ? p.words : [p.word]))
-      // task 35c: skip words already in the queue — one word, one row.
-      if (planWordSelected(w) && !burnQueue.some(q => q.word === w)) { queueAdd(w, p.label, undefined, mirror); n++; }
+    for (const w of masterQueueable())
+      if (planWordSelected(w) && !burnQueue.some(q => (q.word >>> 0) === (w >>> 0)))
+        { queueAdd(w, "master plan", undefined, mirror); n++; }
     if (!n) { note("nothing new to queue — selected words already queued or none selected", "warnl"); return; }
-    note(`${n} selected record(s) queued — review the queue, then start the campaign in burn mode`, "okl");
+    note(`${n} record(s) queued in master order — review the queue, then start the campaign in burn mode`, "okl");
   }
   document.getElementById("plan-queue-all").onclick = queuePlanRecords;
   document.getElementById("plan-sel-all").onclick = () => setAllPlanWordsSelected(true);
   document.getElementById("plan-sel-none").onclick = () => setAllPlanWordsSelected(false);
-  // advanced card: one affordance for every FF word of every item
-  document.getElementById("adv-sel-all").onclick = () => setAllAdvStepsSelected(true);
-  document.getElementById("adv-sel-none").onclick = () => setAllAdvStepsSelected(false);
   // task 26: the INTENDED-state panel (top-level scope) renders from this
   // exact planner and queues through this exact path — single source.
   window.__suggestPlan = suggestPlan;
@@ -3329,20 +3417,12 @@ LIVEBOOT = r"""
   window.__planWordSelected = planWordSelected;
   window.__setPlanWordSelected = setPlanWordSelected;
   window.__setAllPlanWordsSelected = setAllPlanWordsSelected;
-  // task 27: the proposal panel's row assignment = this exact allocator over
-  // the exact queue order, the SELECTED words and the exact mirror setting
-  // "Queue these burns" will use — proposed rows ARE the rows the queue
-  // will assign.
+  // row assignment for the master plan = this exact allocator over the exact
+  // queue order, the SELECTED words and the exact mirror setting "Queue the
+  // full plan" will read — proposed rows ARE the rows the queue will assign,
+  // allocated ONCE globally so no two words can ever share a row.
   window.__planRowAssignment = () => {
-    const mirror = document.getElementById("gb-mirror").checked;
-    // task 35c: allocate over (queue + selected proposed words NOT already
-    // queued) so proposed rows never collide with rows the queue already
-    // took; the panel indexes rows from 0 = its own words only.
-    const entries = burnQueue.map(q => ({word: q.word, mirror: !!q.mirror, customRow: q.customRow}));
-    const queued = new Set(burnQueue.map(q => q.word));
-    for (const p of suggestPlan())
-      for (const w of (p.pair ? p.words : [p.word]))
-        if (planWordSelected(w) && !queued.has(w)) entries.push({word: w, mirror});
+    const {entries} = masterEntries();
     const asg = assignRows(entries);
     if (asg) {
       asg.rows = asg.rows.slice(burnQueue.length);
