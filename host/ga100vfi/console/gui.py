@@ -520,6 +520,7 @@ HTML = r"""<!DOCTYPE html>
          title="Download console logs + dumps + interpretation trace as one tar.gz — attach it when reporting an issue">Support bundle</a>
       <button class="topbadge" id="coldbootbtn" style="cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
          title="Full power-off 15 s then RTC re-power — the only true card cold cycle (a warm reboot keeps the card powered)">⏻ Cold reboot 15 s</button>
+      <span class="topbadge" id="coldcycle" style="display:none"></span>
       <button class="topbadge" id="abtn" style="cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
          title="Session history: every console action (campaigns, burns, driver ops, reboots, flashes) with its outcome — persisted across restarts">📜 Activity</button>
       <div class="topbadge"><span class="dot"></span>pico-ga100vfi · live console</div>
@@ -5088,6 +5089,22 @@ LIVEBOOT = r"""
     });
   }
   renderDrivers();
+
+  // Cold-cycle outcome badge: the console measures the REAL off-time
+  // after boot (hardware-agnostic — no BMC needed). Show the verdict of
+  // the most recent cycle if it happened in the last 30 min.
+  jget("/api/system/reboot/status").then(j => {
+    if (!j || !j.at) return;
+    if (Date.now() / 1000 - j.at > 1800) return;
+    const el = $("coldcycle");
+    el.style.display = "";
+    el.textContent = j.ok
+      ? `✓ cold cycle ok — off ${j.measured_off_s}s` +
+        (j.attempts > 1 ? ` (try ${j.attempts})` : "")
+      : `✗ cold cycle failed — back on after ${j.measured_off_s}s`;
+    el.title = j.note || "";
+    el.style.color = j.ok ? "var(--ok,#7d7)" : "var(--bad,#f88)";
+  }).catch(() => {});
 
   // ---------- GPU pane ----------
   $("tab-gpu").innerHTML = `

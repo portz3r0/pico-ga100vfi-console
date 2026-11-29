@@ -3714,6 +3714,110 @@ def driver_op_api(body):
 
 WAKEALARM = "/sys/class/rtc/rtc0/wakealarm"
 
+# Hardware-agnostic cold-cycle verification. We cannot trust the host
+# to STAY off: BMC auto-power-recovery, BIOS "wake on PCIe/LAN" and
+# similar firmware behaviours power the box back on within seconds,
+# silently defeating the cold cycle the fuses need. The console cannot
+# rely on a BMC (not every system has one), so it verifies instead:
+# the power-off moment is recorded, and on boot the REAL off-duration
+# is measured from /proc/uptime. Too-short off => re-arm and power off
+# again, up to COLD_MAX_ATTEMPTS times, then report honestly.
+COLD_MAX_ATTEMPTS = 3
+COLD_SHUTDOWN_MARGIN_S = 8   # poweroff itself takes seconds before S5
+
+
+def _cold_marker_path():
+    return os.path.join(CFG["state_dir"], "cold-reboot.json")
+
+
+def _cold_last_path():
+    return os.path.join(CFG["state_dir"], "cold-reboot-last.json")
+
+
+def _cold_write(path, obj):
+    os.makedirs(CFG["state_dir"], exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
+
+
+def _arm_wakealarm(off):
+    """Arm the RTC wake alarm `off` seconds out; returns the epoch.
+    Raises OSError if the kernel refuses or the value does not stick."""
+    with open(WAKEALARM, "w") as f:
+        f.write("0\n")
+    wake = int(time.time()) + off
+    with open(WAKEALARM, "w") as f:
+        f.write(f"{wake}\n")
+    with open(WAKEALARM) as f:
+        got = f.read().strip()
+    if got != str(wake):
+        raise OSError(f"wakealarm readback {got!r} != {wake}")
+    return wake
+
+
+def cold_reboot_status_api():
+    """GET /api/system/reboot/status — outcome of the last cold cycle."""
+    try:
+        with open(_cold_last_path()) as f:
+            return {"ok": True, **json.load(f)}
+    except OSError:
+        return {"ok": True, "at": None, "note": "no cold cycle recorded"}
+
+
+def cold_reboot_verify():
+    """Run at console start: did the last power-off actually stay off
+    long enough? If not (something firmware-side powers the box back
+    on early), re-arm and try again — bounded, then report."""
+    try:
+        with open(_cold_marker_path()) as f:
+            m = json.load(f)
+    except (OSError, ValueError):
+        return
+    try:
+        with open("/proc/uptime") as f:
+            boot_epoch = time.time() - float(f.read().split()[0])
+    except OSError:
+        return
+    off_actual = boot_epoch - m["armed_epoch"]
+    need = m["off_s"]
+    att = int(m.get("attempts", 1))
+    glog(f"cold-cycle check: host was off ~{off_actual:.0f}s "
+         f"(need >= {need}s, attempt {att}/{COLD_MAX_ATTEMPTS})")
+    if off_actual >= need + COLD_SHUTDOWN_MARGIN_S:
+        _cold_write(_cold_last_path(), {
+            "ok": True, "measured_off_s": round(off_actual),
+            "attempts": att, "at": int(time.time()),
+            "note": f"cold cycle verified: off {off_actual:.0f}s"})
+        try:
+            os.remove(_cold_marker_path())
+        except OSError:
+            pass
+        return
+    if att < COLD_MAX_ATTEMPTS:
+        m["attempts"] = att + 1
+        m["armed_epoch"] = time.time()
+        try:
+            m["wake_epoch"] = _arm_wakealarm(need)
+            _cold_write(_cold_marker_path(), m)
+            glog(f"cold cycle came back early ({off_actual:.0f}s) — "
+                 f"re-powering off, attempt {m['attempts']}")
+            subprocess.Popen(["systemctl", "poweroff"])
+            return
+        except OSError as e:
+            glog(f"cold-cycle retry could not arm alarm: {e}")
+    _cold_write(_cold_last_path(), {
+        "ok": False, "measured_off_s": round(off_actual), "attempts": att,
+        "at": int(time.time()),
+        "note": (f"host powers back on after ~{off_actual:.0f}s — firmware "
+                 "wake (BIOS wake-on-PCIe/LAN or BMC power-recovery) is "
+                 "defeating the cold cycle; disable it in BIOS/BMC")})
+    try:
+        os.remove(_cold_marker_path())
+    except OSError:
+        pass
+
 
 def system_reboot_api(body):
     """POST /api/system/reboot cold-cycle the host: full power-off
@@ -3735,16 +3839,13 @@ def system_reboot_api(body):
     off = min(max(int(body.get("off_s", 15)), 5), 3600)
     err = ""
     try:
-        # clear any stale alarm, arm the new one, verify it stuck
-        with open(WAKEALARM, "w") as f:
-            f.write("0\n")
-        wake = int(time.time()) + off
-        with open(WAKEALARM, "w") as f:
-            f.write(f"{wake}\n")
-        with open(WAKEALARM) as f:
-            got = f.read().strip()
-        if got != str(wake):
-            raise OSError(f"wakealarm readback {got!r} != {wake}")
+        wake = _arm_wakealarm(off)
+        # record the power-off moment so cold_reboot_verify() can measure
+        # the REAL off-duration after boot and retry if firmware wakes
+        # the box early (hardware-agnostic: no BMC dependency).
+        _cold_write(_cold_marker_path(),
+                    {"armed_epoch": time.time(), "off_s": off,
+                     "attempts": 1, "wake_epoch": wake})
         subprocess.Popen(["systemctl", "poweroff"])
         return {"ok": True, "mode": f"poweroff-{off}s-wakealarm",
                 "wake_epoch": wake,
@@ -5551,6 +5652,9 @@ class Handler(BaseHTTPRequestHandler):
                     {"preview": _load_state("last-preview.json"),
                      "burn": _load_state("last-burn.json")},
                     default=str), "application/json")
+            elif path == "/api/system/reboot/status":
+                self._send(200, json.dumps(cold_reboot_status_api(),
+                                           default=str), "application/json")
             elif path == "/api/ports":
                 self._send(200, json.dumps(serial_ports(), default=str),
                            "application/json")
@@ -5832,6 +5936,18 @@ def main(argv=None) -> int:
 
     t = threading.Thread(target=poller, args=(a.poll,), daemon=True)
     t.start()
+
+    if not CFG["mock"]:
+        # verify the last cold cycle (and retry it if firmware woke the
+        # box early) shortly after boot; delayed so the HTTP server is up
+        # and the operator's page can show the outcome.
+        def _cold_verify_later():
+            time.sleep(6)
+            try:
+                cold_reboot_verify()
+            except Exception as e:  # never take the console down
+                glog(f"warn: cold-cycle verify failed: {e}")
+        threading.Thread(target=_cold_verify_later, daemon=True).start()
 
     srv = ThreadingHTTPServer((a.listen, a.port), Handler)
 
