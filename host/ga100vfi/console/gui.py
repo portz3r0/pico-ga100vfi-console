@@ -2925,7 +2925,7 @@ LIVEBOOT = r"""
   // first blank row, so every card displayed the SAME target rows for
   // different words and queueing from two cards could double-queue the same
   // word (the advanced path had no dedup). The master plan is the single
-  // list: razk burn order — PLM column fuses first (manual, direct rows
+  // proven burn order — PLM column fuses first (direct rows
   // <222), chain-1 FF records ascending (recomputed per-die via advEffWord),
   // chain-2 Gen4 words, SS0/SS1 IFF macros LAST (manual). Queueable = FF
   // words only (the queue burns FF records at rows 222–487); direct/IFF
@@ -2934,15 +2934,15 @@ LIVEBOOT = r"""
     suggestPlan();   // builds window.__perDieTargets (per-die chain-1 words)
     const byId = id => ADVANCED.find(a => a.id === id) || {steps: []};
     const comp = byId("compute-unlock");
-    // razk burned the PLM column fuses in ROUTING order 6/7 → 48/49 → 2/3,
-    // not row order — keep the proven sequence.
+    // the proven plan burned the PLM column fuses in ROUTING order
+    // 6/7 → 48/49 → 2/3, not row order — keep that sequence.
     const PLM_ORDER = [6, 48, 2];
     const plm = byId("plm-unlock").steps.slice().sort(
       (a, b) => PLM_ORDER.indexOf(a.rows[0]) - PLM_ORDER.indexOf(b.rows[0]));
     const rows = D.rows || {};
     return [
-      {id: "plm", title: "1 · PLM unlock — direct rows (burn FIRST, razk order 6/7 → 48/49 → 2/3)",
-       note: "Main-array option-bit delta writes on mirror pairs — queueable as kind=direct: ONE write per row (the FF two-step is a record hazard control, not applied), pair-partner enforced, and the campaign runs the razk RCHK gate pre-arm: the live RIR repair array is read and the start refuses if a repair entry targets a protected column.",
+      {id: "plm", title: "1 · PLM unlock — direct rows (burn FIRST, routing order 6/7 → 48/49 → 2/3)",
+       note: "Main-array option-bit delta writes on mirror pairs — queueable as kind=direct: ONE write per row (the FF two-step is a record hazard control, not applied), pair-partner enforced, and the campaign runs the RCHK repair-array gate pre-arm: the live RIR repair array is read and the start refuses if a repair entry targets a protected column.",
        entries: plm.map((s, i) => ({kind: "direct", step: s, key: "plm" + i,
          rows: s.rows.map(r => ({row: r, word: (((rows[String(r)] || 0) | s.delta) >>> 0)}))}))},
       {id: "ff", title: "2 · Compute unlock — chain-1 FF records (recomputed from THIS card)",

@@ -3119,7 +3119,7 @@ def glitch_start(body):
             tail = [k for k in kinds[kinds.index("iff"):] if k != "iff"]
             if tail:
                 return {"error": "burn order: iff macro records must be the "
-                        "LAST records in the queue (razk order: PLM first, "
+                        "LAST records in the queue (burn order: PLM first, "
                         "FF ascending, IFF last)"}
         ff_rows = [r["row"] for r in records if r["kind"] == "ff"]
         direct_rows = {r["row"] for r in records if r["kind"] == "direct"}
