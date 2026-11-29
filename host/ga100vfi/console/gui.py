@@ -298,6 +298,8 @@ HTML = r"""<!DOCTYPE html>
   .pbtable td { vertical-align: top; }
   .pbrow .psel { accent-color: var(--accent, #58a6ff); }
   .pbrow.pboff td { opacity: .45; }
+  .pbrow.pbqueued td { opacity: .55; }
+  .pbrow.pbqueued .mono { text-decoration: line-through; text-decoration-color: var(--muted-foreground, #666); }
   .pbtable tr.qwarn td { background: rgba(210,153,34,.07); }
   .ok-tag { background: rgba(63,185,80,.14); color: var(--ok);
             border-color: rgba(63,185,80,.4); }
@@ -3061,8 +3063,17 @@ LIVEBOOT = r"""
     // ONE global allocation: walk plan records in master order and consume
     // the allocator rows in exactly the order masterEntries added them.
     const plan = masterPlanEntries();
+    // queue key -> burnQueue index: the allocator's FIRST rows belong to the
+    // queue in order, so a queued plan record can show its real assigned row.
+    const qIdx = {};
+    burnQueue.forEach((q, i) => {
+      qIdx[(q.customRow === undefined || q.customRow === null)
+        ? "w" + (q.word >>> 0) : "r" + q.customRow + "w" + (q.word >>> 0)] = i;
+    });
+    const qRow = k => (asg && qIdx[k] !== undefined && asg.rows[qIdx[k]])
+      ? asg.rows[qIdx[k]].row : null;
     const rowOf = {}; let ai = burnQueue.length, noFree = 0, selN = 0, presN = 0, tot = 0;
-    let manualSel = 0, manualTot = 0;
+    let manualSel = 0, manualTot = 0, qN = 0;
     const rowsTaken = [];
     for (const e of plan) {
       if (e.row === undefined) {
@@ -3071,7 +3082,7 @@ LIVEBOOT = r"""
         if (st && st.state === "present") presN++;
         if (!entrySelected(e)) continue;
         selN++;
-        if (queued.has(entryQueueKey(e))) continue;
+        if (queued.has(entryQueueKey(e))) { qN++; continue; }
         rowOf[e.word] = asg ? asg.rows[ai++] : undefined;
         if (rowOf[e.word]) rowsTaken.push(rowOf[e.word].row);
         else if (asg) noFree++;
@@ -3079,7 +3090,7 @@ LIVEBOOT = r"""
         manualTot++;
         if (!entrySelected(e)) continue;
         manualSel++;
-        if (queued.has(entryQueueKey(e))) continue;
+        if (queued.has(entryQueueKey(e))) { qN++; continue; }
         if (asg) ai++;          // customRow entry: allocator slot consumed, row fixed
         rowsTaken.push(e.row);
       }
@@ -3105,7 +3116,7 @@ LIVEBOOT = r"""
           const a = on && !inQ ? rowOf[w] : null;
           const rowCell =
             !on ? `<span class="note">not selected</span>`
-            : inQ ? `<span class="note">in queue — row shown there</span>`
+            : inQ ? `<b>row ${qRow("w" + (w >>> 0)) ?? "?"}</b> <span class="tag ok-tag">QUEUED</span>`
             : !asg ? `<span class="note">rows pending</span>`
             : a === null || a === undefined ? `<b class="bad">NO FREE ROW (block ${f0.blk})</b>`
             : `<b data-planrow="${a.row}${a.mirror ? "+" + (a.row + 1) : ""}">row ${a.row}${a.mirror ? ` + mirror ${a.row + 1}` : ""}</b>`;
@@ -3113,7 +3124,7 @@ LIVEBOOT = r"""
             st && st.state === "present" ? `<span class="tag ok-tag">ALREADY PRESENT (row ${st.row})</span>`
             : st && st.state === "superseded" ? `<span class="tag prop-tag">SUPERSEDED at row ${st.byRow}</span>`
             : `<span class="note">—</span>`;
-          ph += `<tr class="pbrow${on ? "" : " pboff"}">` +
+          ph += `<tr class="pbrow${on ? "" : " pboff"}${inQ ? " pbqueued" : ""}">` +
             `<td><input type="checkbox" class="psel" data-sel-word="${w}"${on ? " checked" : ""} ` +
               `title="include this word in the queue"></td>` +
             `<td class="mono">${hex(w)}</td>` +
@@ -3122,15 +3133,17 @@ LIVEBOOT = r"""
             `<td class="note">${esc(eff)}</td>` +
             `<td>${conf(e.step.confidence || "UNVERIFIED")}</td>` +
             `<td>${statusCell}</td>` +
-            `<td><button class="btn" data-plan-add="${w}">+ queue</button></td></tr>`;
+            `<td>${inQ
+              ? `<button class="btn" data-plan-unqueue="${w}" title="remove from the queue — plan rows re-assign">− queue</button>`
+              : `<button class="btn" data-plan-add="${w}">+ queue</button>`}</td></tr>`;
         } else if (e.kind === "direct") {
           const s = e.step, present = manualStepPresent(e), on = manualSelected(e);
           const inQ = e.rows.every(rw => queued.has("r" + rw.row + "w" + rw.word));
           const rowCell = present ? `<span class="note">no-op — bits already set</span>`
             : !on ? `<span class="note">not selected</span>`
-            : inQ ? `<span class="note">in queue — rows shown there</span>`
+            : inQ ? `<b>${e.rows.map(rw => "row " + rw.row).join(" + ")}</b> <span class="tag ok-tag">QUEUED</span>`
             : `<b>${e.rows.map(rw => "row " + rw.row).join(" + ")}</b> <span class="note">(fixed rows)</span>`;
-          ph += `<tr class="pbrow${on ? "" : " pboff"}">` +
+          ph += `<tr class="pbrow${on ? "" : " pboff"}${inQ ? " pbqueued" : ""}">` +
             `<td><input type="checkbox" class="psel" data-sel-key="${esc(e.key)}"${on ? " checked" : ""} ` +
               `title="include this pair in the queue"></td>` +
             `<td class="mono">+0x${s.delta.toString(16).toUpperCase()} → ${e.rows.map(rw => hex(rw.word)).join("<br>")}</td>` +
@@ -3140,15 +3153,17 @@ LIVEBOOT = r"""
             `<td>${conf(s.confidence)}</td>` +
             `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>`
                            : `<span class="tag prop-tag">PROPOSED — bits not in this card's dump</span>`}</td>` +
-            `<td>${present ? "" : `<button class="btn" data-plan-add-key="${esc(e.key)}">+ queue</button>`}</td></tr>`;
+            `<td>${present ? "" : inQ
+              ? `<button class="btn" data-plan-unqueue-key="${esc(e.key)}" title="remove this pair from the queue">− queue</button>`
+              : `<button class="btn" data-plan-add-key="${esc(e.key)}">+ queue</button>`}</td></tr>`;
         } else {
           const s = e.step, present = manualStepPresent(e), on = manualSelected(e);
           const inQ = e.rows.every(rw => queued.has("r" + rw.row + "w" + rw.word));
           const rowCell = present ? `<span class="note">no-op — macro already in dump</span>`
             : !on ? `<span class="note">not selected</span>`
-            : inQ ? `<span class="note">in queue — rows shown there</span>`
+            : inQ ? `<b>${e.rows.map(rw => "row " + rw.row).join(" + ")}</b> <span class="tag ok-tag">QUEUED</span>`
             : `<b>${e.rows.map(rw => "row " + rw.row).join(" + ")}</b> <span class="note">(fixed rows)</span>`;
-          ph += `<tr class="pbrow${on ? "" : " pboff"}">` +
+          ph += `<tr class="pbrow${on ? "" : " pboff"}${inQ ? " pbqueued" : ""}">` +
             `<td><input type="checkbox" class="psel" data-sel-key="${esc(e.key)}"${on ? " checked" : ""} ` +
               `title="include this macro in the queue"></td>` +
             `<td class="mono">${e.rows.map(rw => hex(rw.word)).join("<br>")}</td>` +
@@ -3158,7 +3173,9 @@ LIVEBOOT = r"""
             `<td>${conf(s.confidence)}</td>` +
             `<td>${present ? `<span class="tag ok-tag">ALREADY PRESENT</span>`
                            : `<span class="tag prop-tag">PROPOSED — rows blank in this card's dump</span>`}</td>` +
-            `<td>${present ? "" : `<button class="btn" data-plan-add-key="${esc(e.key)}">+ queue</button>`}</td></tr>`;
+            `<td>${present ? "" : inQ
+              ? `<button class="btn" data-plan-unqueue-key="${esc(e.key)}" title="remove this macro from the queue">− queue</button>`
+              : `<button class="btn" data-plan-add-key="${esc(e.key)}">+ queue</button>`}</td></tr>`;
         }
       }
     }
@@ -3169,6 +3186,7 @@ LIVEBOOT = r"""
     sum.innerHTML = tot
       ? `<b>${selN} of ${tot} FF word(s) selected</b>` +
         (manualTot ? ` · <b>${manualSel} of ${manualTot} direct/IFF record(s) selected</b>` : "") +
+        (qN ? ` · <span class="tag ok-tag">${qN} queued</span>` : "") +
         (presN ? ` · ${presN} already effective` : "") +
         (rowsTaken.length ? ` · rows ${Math.min(...rowsTaken)}–${Math.max(...rowsTaken)}` : "") +
         (noFree ? ` · <b class="bad">${noFree} NO FREE ROW</b>` : "")
@@ -3188,6 +3206,29 @@ LIVEBOOT = r"""
       for (const e of masterPlanEntries())
         if (e.key === b.dataset.planAddKey)
           queueAdd(e.word, "master plan", e.row, false, e.kind);
+    });
+    el.querySelectorAll("[data-plan-unqueue]").forEach(b => b.onclick = () => {
+      const w = (+b.dataset.planUnqueue) >>> 0;
+      let n = 0;
+      for (let i = burnQueue.length - 1; i >= 0; i--)
+        if ((burnQueue[i].customRow === undefined || burnQueue[i].customRow === null) &&
+            (burnQueue[i].word >>> 0) === w) { burnQueue.splice(i, 1); n++; }
+      if (n) note(`record removed from the queue — plan rows re-assigned`, "warnl");
+      renderQueue();
+    });
+    el.querySelectorAll("[data-plan-unqueue-key]").forEach(b => b.onclick = () => {
+      // removes the WHOLE pair/macro the button belongs to
+      const keys = new Set(masterPlanEntries()
+        .filter(x => x.key === b.dataset.planUnqueueKey).map(entryQueueKey));
+      let n = 0;
+      for (let i = burnQueue.length - 1; i >= 0; i--) {
+        const q = burnQueue[i];
+        const qk = (q.customRow === undefined || q.customRow === null)
+          ? "w" + (q.word >>> 0) : "r" + q.customRow + "w" + (q.word >>> 0);
+        if (keys.has(qk)) { burnQueue.splice(i, 1); n++; }
+      }
+      if (n) note(`${n} record(s) removed from the queue`, "warnl");
+      renderQueue();
     });
   }
   function queueAdd(word, src, customRow, mirror, kind) {
