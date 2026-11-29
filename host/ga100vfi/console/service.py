@@ -3757,6 +3757,27 @@ def _arm_wakealarm(off):
     return wake
 
 
+def _sysrq_poweroff():
+    """HiveOS sreboot-style instant power-off: sync, then sysrq 'o'.
+
+    `systemctl poweroff` can take 40-85 s on a service-heavy host —
+    LONGER than the cold-cycle window itself, so the RTC alarm fires
+    DURING the shutdown, the firmware latches the pending RTC event and
+    powers straight back on seconds after S5 (the '15 s window only
+    lasts 3 s' bug, root-caused 2026-11-30). Powering off within ~1 s
+    of arming the alarm keeps the off-window honest on any hardware.
+    Returns True if sysrq was engaged."""
+    try:
+        subprocess.run(["sync"], timeout=60)
+        with open("/proc/sys/kernel/sysrq", "w") as f:
+            f.write("1\n")
+        with open("/proc/sysrq-trigger", "w") as f:
+            f.write("o\n")
+        return True
+    except OSError:
+        return False
+
+
 def cold_reboot_status_api():
     """GET /api/system/reboot/status — outcome of the last cold cycle."""
     try:
@@ -3803,7 +3824,8 @@ def cold_reboot_verify():
             _cold_write(_cold_marker_path(), m)
             glog(f"cold cycle came back early ({off_actual:.0f}s) — "
                  f"re-powering off, attempt {m['attempts']}")
-            subprocess.Popen(["systemctl", "poweroff"])
+            if not _sysrq_poweroff():
+                subprocess.Popen(["systemctl", "poweroff"])
             return
         except OSError as e:
             glog(f"cold-cycle retry could not arm alarm: {e}")
@@ -3839,13 +3861,20 @@ def system_reboot_api(body):
     off = min(max(int(body.get("off_s", 15)), 5), 3600)
     err = ""
     try:
-        wake = _arm_wakealarm(off)
-        # record the power-off moment so cold_reboot_verify() can measure
-        # the REAL off-duration after boot and retry if firmware wakes
-        # the box early (hardware-agnostic: no BMC dependency).
+        # HiveOS sreboot ordering: record intent, arm the alarm LAST,
+        # then power off within ~1 s — the window must start at S5, not
+        # at the beginning of a long systemd shutdown.
         _cold_write(_cold_marker_path(),
                     {"armed_epoch": time.time(), "off_s": off,
-                     "attempts": 1, "wake_epoch": wake})
+                     "attempts": 1, "wake_epoch": 0})
+        wake = _arm_wakealarm(off)
+        m = json.load(open(_cold_marker_path()))
+        m["wake_epoch"] = wake
+        _cold_write(_cold_marker_path(), m)
+        if _sysrq_poweroff():
+            return {"ok": True, "mode": f"poweroff-{off}s-wakealarm-sysrq",
+                    "wake_epoch": wake,
+                    "note": f"host powers off now, back up in ~{off}s + boot"}
         subprocess.Popen(["systemctl", "poweroff"])
         return {"ok": True, "mode": f"poweroff-{off}s-wakealarm",
                 "wake_epoch": wake,
