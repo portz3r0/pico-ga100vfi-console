@@ -3360,7 +3360,14 @@ def system_reboot_api(body):
     — no rtcwake dependency (util-linux rtcwake has no -p; -S exists
     but the sysfs path is what we verified on this bench). BIOS must
     allow RTC wake; AC required. On any failure fall back to a warm
-    reboot and say so."""
+    reboot and say so.
+
+    Mock mode NEVER touches the host: this endpoint once rebooted the
+    dev laptop mid smoke-test because it lacked the mock guard every
+    other destructive endpoint has (2026-11-29)."""
+    if CFG["mock"]:
+        return {"ok": True, "mode": "mock",
+                "note": "reboot skipped in mock mode — host untouched"}
     off = min(max(int(body.get("off_s", 15)), 5), 3600)
     err = ""
     try:
