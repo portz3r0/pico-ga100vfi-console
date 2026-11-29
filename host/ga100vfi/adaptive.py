@@ -60,9 +60,10 @@ def classify_outcome(v) -> str:
     if v.passed:
         return "goldilocks"
     if getattr(v, "poisoned", False):
-        # dead fuse controller, not a voltage data point: callers must
-        # NOT feed this to the planner and must end the boot (poison
-        # persists until a power cycle)
+        # 0xBADF____ read, not a voltage data point: callers must NOT feed
+        # this to the planner. It is usually a TRANSIENT flap (recovers
+        # without a power cycle) — keep shooting; stop only on a streak of
+        # consecutive poisons.
         return "poisoned"
     crc = v.crc_status & 0xFF
     if v.dsov == 1 and crc == 0x55:

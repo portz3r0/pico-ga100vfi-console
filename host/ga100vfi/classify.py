@@ -23,9 +23,14 @@
    a "problematic" Goldilocks that otherwise looks correct.
 
 Poison verdicts carry priv_mask 0 and crc 0 because nothing was read;
-shadow names the source register (FUSECTRL_POISONED / DSOV_POISONED). On
-the cards tested a poisoned controller stayed poisoned until a POWER
-CYCLE — later shots of the same boot read poisoned too.
+shadow names the source register (FUSECTRL_POISONED / DSOV_POISONED).
+A poisoned read is often a TRANSIENT flap, not a dead controller: on the
+HP bench (card sn-...9272, 2026-11-29) FUSECTRL/DSOV read 0xBADFxxxx for
+seconds-to-minutes after glitch shots and then recovered with NO power
+cycle — a poison-blind shooter hit Goldilocks on that card minutes after
+every poison-aware run had aborted on its first flap. Treat a single
+poisoned verdict as a flap and keep shooting; only a streak of
+consecutive poisoned reads means a truly dead controller.
 """
 from __future__ import annotations
 
@@ -119,8 +124,10 @@ def classify(bar, baseline: dict[str, int] | None = None,
     FUSECTRL is read first: a disturbed fuse read can leave the
     controller at 0xBADFxxxx and further BAR0 reads on such a card are a
     host-hang risk — the verdict then reads nothing else. Same for a
-    0xBADFxxxx DSOV behind a healthy FUSECTRL. A poisoned controller
-    stays poisoned until a power cycle.
+    0xBADFxxxx DSOV behind a healthy FUSECTRL. A poisoned read is USUALLY
+    a transient flap that recovers within seconds WITHOUT a power cycle
+    (see module docstring); only a persistently poisoned controller is
+    dead.
 
     The EN_SW_OVERRIDE write (check 6) is opt-in: write=True, or
     CLASSIFY_WRITE=1 in the environment when write is None. Without it

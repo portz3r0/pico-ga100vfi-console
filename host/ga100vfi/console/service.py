@@ -2726,6 +2726,15 @@ def campaign_worker(params, records):
         except Exception as e:
             glog(f"pre-shot gate check failed ({e}) — "
                  "starting glitch attempts")
+        # 0xBADFxxxx fuse-controller reads are often TRANSIENT flaps, not a
+        # dead card (bench HP, card sn-...9272, 2026-11-29: our worker stopped
+        # on the FIRST flap ten times in a row; the poison-blind dalzy code
+        # kept firing on the same card minutes later and hit Goldilocks at
+        # attempt 45 — no power cycle in between). Keep shooting; stop only
+        # on a streak of CONSECUTIVE poisons (a truly dead controller
+        # poisons every read).
+        poison_streak = 0
+        poison_stop = int(params.get("poison_stop", 5))
         for n in range(1, (0 if prechecked
                            else params.get("max_attempts", 100)) + 1):
             if glitch_stop.is_set():
@@ -2782,14 +2791,25 @@ def campaign_worker(params, records):
                                 "hit" if v.dsov == 0 and v.crc_status == 0x55
                                 else "over" if v.dsov == 0 else "under")
                             if outcome == "poisoned":
-                                # dead fuse controller: not a voltage data
-                                # point (never reaches the planner) and it
-                                # persists until a POWER CYCLE
+                                # 0xBADF____ read: not a voltage data point
+                                # (never reaches the planner). Usually a
+                                # TRANSIENT flap that clears within seconds
+                                # — keep shooting; stop only on a streak of
+                                # consecutive poisons (poison_stop, 0=never).
                                 stats["poisoned"] += 1
-                                glog(f"[{n}] FUSE CONTROLLER POISONED "
-                                     "(0xBADF____) — persists until a POWER "
-                                     "CYCLE; stopping this boot")
-                                break
+                                poison_streak += 1
+                                if poison_stop and poison_streak >= poison_stop:
+                                    glog(f"[{n}] FUSE CONTROLLER POISONED "
+                                         f"(0xBADF____) {poison_streak}x in a "
+                                         "row — controller looks truly dead; "
+                                         "stopping this boot")
+                                    break
+                                glog(f"[{n}] fuse controller poisoned "
+                                     f"(0xBADF____) — transient flap "
+                                     f"({poison_streak}/{poison_stop or 'inf'}), "
+                                     "continuing")
+                                continue
+                            poison_streak = 0
                             stats["valid"] += 1
                             if v.dsov == 0:
                                 stats["dsov_zero"] += 1
@@ -2819,8 +2839,8 @@ def campaign_worker(params, records):
             # into noise (306 mV read "over", 356 "under"). Reached on the
             # normal classify path; the link-lost path has its own wait above
             # (it fired real pulses). The nack/IOError `continue`s (un-fired
-            # shots) and the goldilocks/poisoned `break`s skip it by design,
-            # as does the last attempt.
+            # shots), the goldilocks `break` and the poisoned-flap `continue`
+            # skip it by design, as does the last attempt.
             # Stop-aware wait so POST /api/glitch/stop stays responsive.
             if (cooldown > 0 and n < params.get("max_attempts", 100)
                     and not glitch_stop.is_set()):
