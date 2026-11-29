@@ -1102,7 +1102,21 @@ def arm_window(rd, wr):
                    "ok": ws == 0})
     if ws != 0:
         return False, checks
-    plm = rd(FUSEWDATA_PLM)
+    # FUSEWDATA_PLM readback FLAPS: the locked-bit position moves between
+    # reads (bit 7 vetoed a whole 29-record campaign at 23:34, bit 9 on the
+    # next poll, bits 4-6 statically while WDATA_SECURE=1). A single read
+    # must not veto a campaign the hardware accepts — poll for a STABLY
+    # open lane: two consecutive all-open reads within ~1.5 s; abort only
+    # if it never settles. A lane that locks mid-write still fails the
+    # per-row VERIFY, so this cannot burn blind.
+    plm = 0
+    for _try in range(12):
+        plm = rd(FUSEWDATA_PLM)
+        if plm == 0xFFFFFFFF:
+            time.sleep(0.05)
+            if rd(FUSEWDATA_PLM) == 0xFFFFFFFF:
+                break
+        time.sleep(0.08)
     checks.append({"name": "FUSEWDATA_PLM", "value": plm, "want": 0xFFFFFFFF,
                    "ok": plm == 0xFFFFFFFF})
     return plm == 0xFFFFFFFF, checks
