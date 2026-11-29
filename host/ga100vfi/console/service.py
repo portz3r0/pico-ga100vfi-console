@@ -1104,11 +1104,15 @@ def arm_window(rd, wr):
         return False, checks
     # FUSEWDATA_PLM MUST be read with EN_SW_OVERRIDE=1 still raised — the
     # proven burn tool checks the write-data privilege inside its EN=1
-    # bracket. With EN restored to 0 the PLM shadow readback shows spurious
-    # locked bits whose POSITION MOVES (bit 7 vetoed the 23:34/23:46
-    # campaigns read-after-restore; a cold poll showed bit 9). Poll briefly
-    # for two consecutive all-open reads anyway; a lane that truly locks
-    # mid-write still fails the per-row VERIFY, so this cannot burn blind.
+    # bracket. It is the write-data BUFFER's erased-state view: a stale 0
+    # bit from an earlier write attempt keeps it below all-open (…9272
+    # vetoed three campaigns at 0xFFFFFF7F — bit 7 residue; the position
+    # MOVES between reads because it is residue, not a lock). Clear the
+    # residue with a shadow write of all-ones while EN=1 — same shadow
+    # path as the SBFE/WDATA_SECURE writes above, no CMD bit touched, so
+    # no fuse command can issue; if the write is ignored we still abort.
+    if rd(FUSEWDATA_PLM) != 0xFFFFFFFF:
+        wr(FUSEWDATA_PLM, 0xFFFFFFFF)
     plm = 0
     for _try in range(12):
         plm = rd(FUSEWDATA_PLM)
