@@ -1871,7 +1871,9 @@ class MockFuseReader:
             self.r[FUSEADDR] = val
         elif off == FUSECTRL and (val & 3) == CMD_READ:
             self.r[FUSECTRL] = 4 << 16
-        elif off == EN_SW_OVERRIDE:
+        elif off in (EN_SW_OVERRIDE, DEBUGCTRL):
+            # DEBUGCTRL: the RCHK gate's RIR read (rir_live_columns) needs
+            # it; the mock models it as plain state, zero hardware.
             self.r[off] = val
         else:
             raise RuntimeError(f"preview write refused: 0x{off:05X} = 0x{val:08X}")
@@ -2580,6 +2582,157 @@ def arm_api(body):
                     "self-arm via SENSE_CTRL at execution"}
 
 
+def validate_burn_queue(bdf, records):
+    """Batch policy validation shared by glitch_start and check_queue_api:
+    burn order (PLM first, FF ascending, IFF LAST), per-kind placement
+    policy, and the RCHK repair-array gate for direct rows. Returns None
+    when the queue is valid, else a precise error dict. READ-ONLY."""
+    layout = ff_layout(bdf)
+    if "error" in layout:
+        return {"error": "cannot scan FF region: " + layout["error"]}
+    # proven burn order: PLM column fuses first, FF ascending, IFF macros
+    # LAST — enforced: no non-iff record may follow an iff record.
+    kinds = [r["kind"] for r in records]
+    if "iff" in kinds:
+        tail = [k for k in kinds[kinds.index("iff"):] if k != "iff"]
+        if tail:
+            return {"error": "burn order: iff macro records must be the "
+                    "LAST records in the queue (burn order: PLM first, "
+                    "FF ascending, IFF last)"}
+    ff_rows = [r["row"] for r in records if r["kind"] == "ff"]
+    direct_rows = {r["row"] for r in records if r["kind"] == "direct"}
+    for rec in records:
+        if rec["kind"] == "ff":
+            issues = ff_policy(layout, rec["row"], False, rec["value"])
+        elif rec["kind"] == "direct":
+            issues = direct_policy(rec["row"], rec["value"], rec["old"],
+                                   direct_rows)
+        else:
+            issues = iff_policy(layout, rec["row"], rec["value"], ff_rows)
+        if issues:
+            return {"error": f"{rec['kind']} placement policy: "
+                    + "; ".join(issues)}
+    if direct_rows:
+        # RCHK: a live RIR repair entry must not target a protected
+        # column of any direct delta bit (HBM repair-array collision).
+        # Executor context: DEBUGCTRL=2 RIR read, restored.
+        try:
+            if CFG["mock"]:
+                with open(CFG["mock"]) as f:
+                    mj = json.load(f)
+                mr = MockFuseReader(mj.get("rows", {}), mj.get("status", {}))
+                gate = rchk_gate(mr, mr.wr,
+                                 [r for r in records if r["kind"] == "direct"])
+            else:
+                with Bar0(bdf) as bar:
+                    gate = rchk_gate(bar.rd32, bar.wr32,
+                                     [r for r in records
+                                      if r["kind"] == "direct"])
+        except Exception as e:
+            return {"error": f"RCHK: cannot read the RIR array: {e} — "
+                    "refusing direct burns blind"}
+        if not gate["ok"]:
+            return {"error": gate.get("error") or
+                    "RCHK: a live RIR repair entry targets a protected "
+                    "column of a direct delta bit", "rchk": gate}
+    return None
+
+
+# ------------------------------------------------------------------ preview gate
+# The proven GPU2 burn tool cannot execute without a passing PREVIEW of the
+# exact same signed plan (default mode previews and stops; --execute then
+# demands the typed answer). The console mirror: /api/burn/check_queue runs
+# the full read-only validation and records a fingerprint of the EXACT
+# queue; queue_start refuses unless that fingerprint passed within
+# CHECK_FRESH_S. Editing the queue changes the fingerprint -> re-check.
+CHECK_FRESH_S = 300
+LAST_CHECK: dict = {"fingerprint": None, "ok": False, "bdf": None, "t": 0.0}
+_last_check_lock = threading.Lock()
+
+
+def queue_fingerprint(bdf, records):
+    canon = json.dumps(
+        [[r["row"], r["value"], r.get("old", 0), r.get("kind", "ff"),
+          1 if r.get("mirror") else 0] for r in records],
+        separators=(",", ":"))
+    return hashlib.sha256(f"{bdf}|{canon}".encode()).hexdigest()
+
+
+def check_queue_api(body):
+    """POST /api/burn/check_queue — preview mode for the whole queue:
+    batch policies + order + RCHK gate + live per-row values, READ-ONLY.
+    A PASS is the precondition for queue_start (fingerprint-bound)."""
+    recs = body.get("records") or []
+    if not recs:
+        return {"error": "queue is empty"}
+    target, err = resolve_target(body.get("bdf"))
+    if target is None:
+        return {"error": err}
+    norm = []
+    for rec in recs:
+        try:
+            norm.append({"row": int(rec["row"]),
+                         "value": int(rec["value"]) & 0xFFFFFFFF,
+                         "old": int(rec.get("old", 0)) & 0xFFFFFFFF,
+                         "kind": rec.get("kind") or "ff",
+                         "mirror": bool(rec.get("mirror"))})
+        except (KeyError, TypeError, ValueError):
+            return {"error": f"bad record: {rec}"}
+    verr = validate_burn_queue(target, norm)
+    if verr:
+        with _last_check_lock:
+            LAST_CHECK.update({"fingerprint": None, "ok": False,
+                               "bdf": target, "t": time.time()})
+        return verr
+    rows, seen = [], {}
+    try:
+        cur_vals = []
+        if CFG["mock"]:
+            with open(CFG["mock"]) as f:
+                mj = json.load(f)
+            mr = MockFuseReader(mj.get("rows", {}), mj.get("status", {}))
+            for rec in norm:
+                cur_vals.append(read_row_via(mr, mr.wr, rec["row"]))
+        else:
+            if not card_lock.acquire(timeout=2.0):
+                return {"error": "card busy"}
+            try:
+                with Bar0(target) as bar:
+                    for rec in norm:
+                        cur_vals.append(read_row_via(bar.rd32, bar.wr32,
+                                                     rec["row"]))
+            finally:
+                card_lock.release()
+        for rec, cur in zip(norm, cur_vals):
+            delta = rec["value"] & ~cur & 0xFFFFFFFF
+            dup = seen.get(rec["row"])
+            rows.append({
+                "row": rec["row"], "kind": rec["kind"],
+                "current": cur, "target": rec["value"], "delta": delta,
+                # a fuse can only be SET: bits already 1 that the target
+                # does not carry would need an impossible 1->0 clear
+                "impossible": bool(cur & ~rec["value"] & 0xFFFFFFFF),
+                "already": cur == rec["value"],
+                "collision": dup is not None and dup != rec["value"]})
+            seen.setdefault(rec["row"], rec["value"])
+    except Exception as e:
+        return {"error": f"cannot read rows: {e}"}
+    bad = [r for r in rows if r["impossible"] or r["collision"]]
+    fp = queue_fingerprint(target, norm)
+    if bad:
+        with _last_check_lock:
+            LAST_CHECK.update({"fingerprint": None, "ok": False,
+                               "bdf": target, "t": time.time()})
+        return {"error": "row preview failed: " + "; ".join(
+            f"row {r['row']} " + ("unburnable delta" if r["impossible"]
+                                  else "last-wins collision") for r in bad)}
+    with _last_check_lock:
+        LAST_CHECK.update({"fingerprint": fp, "ok": True, "bdf": target,
+                           "t": time.time(), "count": len(norm)})
+    return {"ok": True, "fingerprint": fp, "count": len(norm), "rows": rows,
+            "fresh_s": CHECK_FRESH_S}
+
+
 def queue_start_api(body):
     """POST /api/burn/queue_start — atomic arm + burn-campaign start.
 
@@ -2595,6 +2748,24 @@ def queue_start_api(body):
     if not recs:
         return {"error": "queue is empty — queue records first (suggested "
                          "burns or custom rows) before arming"}
+    # PREVIEW GATE (proven-tool discipline): a passing Check queue for THIS
+    # exact queue must exist before the campaign may start.
+    target0, err0 = resolve_target(body.get("bdf"))
+    if target0 is None:
+        return {"error": err0}
+    fp = queue_fingerprint(target0, [
+        {"row": int(r["row"]), "value": int(r["value"]),
+         "old": int(r.get("old", 0)), "kind": r.get("kind") or "ff",
+         "mirror": bool(r.get("mirror"))} for r in recs])
+    with _last_check_lock:
+        lc = dict(LAST_CHECK)
+    if not (lc.get("ok") and lc.get("fingerprint") == fp
+            and lc.get("bdf") == target0
+            and time.time() - lc.get("t", 0) < CHECK_FRESH_S):
+        return {"error": "guard: run Check queue first — the burn queue must "
+                "pass a full read-only check of THIS exact queue within "
+                f"{CHECK_FRESH_S // 60} min before burning. If the queue "
+                "changed since the last check, check again."}
     arm = arm_api({"phrase": "BURN", "bdf": body.get("bdf"),
                    "dump": body.get("dump")})
     if "error" in arm:
@@ -3141,47 +3312,9 @@ def glitch_start(body):
                 m = row + 1 if row % 2 == 0 else row - 1
                 records.append({"row": m, "value": value, "old": old,
                                 "kind": kind})
-        layout = ff_layout(params["bdf"])
-        if "error" in layout:
-            return {"error": "cannot scan FF region: " + layout["error"]}
-        # razk burn order: PLM column fuses first, FF ascending, IFF macros
-        # LAST — enforced: no non-iff record may follow an iff record.
-        kinds = [r["kind"] for r in records]
-        if "iff" in kinds:
-            tail = [k for k in kinds[kinds.index("iff"):] if k != "iff"]
-            if tail:
-                return {"error": "burn order: iff macro records must be the "
-                        "LAST records in the queue (burn order: PLM first, "
-                        "FF ascending, IFF last)"}
-        ff_rows = [r["row"] for r in records if r["kind"] == "ff"]
-        direct_rows = {r["row"] for r in records if r["kind"] == "direct"}
-        for rec in records:
-            if rec["kind"] == "ff":
-                issues = ff_policy(layout, rec["row"], False, rec["value"])
-            elif rec["kind"] == "direct":
-                issues = direct_policy(rec["row"], rec["value"], rec["old"],
-                                       direct_rows)
-            else:
-                issues = iff_policy(layout, rec["row"], rec["value"], ff_rows)
-            if issues:
-                return {"error": f"{rec['kind']} placement policy: "
-                        + "; ".join(issues)}
-        if direct_rows:
-            # razk RCHK: a live RIR repair entry must not target a protected
-            # column of any direct delta bit (HBM repair-array collision).
-            # Executor context: DEBUGCTRL=2 RIR read, restored.
-            try:
-                with Bar0(params["bdf"]) as bar:
-                    gate = rchk_gate(bar.rd32, bar.wr32,
-                                     [r for r in records
-                                      if r["kind"] == "direct"])
-            except Exception as e:
-                return {"error": f"RCHK: cannot read the RIR array: {e} — "
-                        "refusing direct burns blind"}
-            if not gate["ok"]:
-                return {"error": gate.get("error") or
-                        "RCHK: a live RIR repair entry targets a protected "
-                        "column of a direct delta bit", "rchk": gate}
+        verr = validate_burn_queue(params["bdf"], records)
+        if verr:
+            return verr
     glitch_stop.clear()
     with glitch_lock:
         if GLITCH["running"]:        # re-check: validation above released the
@@ -5510,6 +5643,8 @@ class Handler(BaseHTTPRequestHandler):
                 resp = burn_api(body)
             elif path == "/api/burn/preview":
                 resp = burn_preview_api(body)
+            elif path == "/api/burn/check_queue":
+                resp = check_queue_api(body)
             elif path == "/api/arm":
                 resp = arm_api(body)
             elif path == "/api/burn/queue_start":

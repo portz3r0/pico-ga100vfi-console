@@ -2537,7 +2537,7 @@ LIVEBOOT = r"""
       <h3>Burn queue — arm &amp; burn in one action <span class="note">(all queued records burn together in ONE Goldilocks window; <b>Arm &amp; burn queue</b> runs the arm gate and starts the burn campaign in ONE server call — no 120 s TTL race)</span></h3>
       <div class="frow">
         <button class="btn go" id="bq-armburn" disabled style="font-size:14px; padding:8px 18px">⚡ Arm &amp; burn queue (0)</button>
-        <button class="btn" id="bq-check" title="read-only per-record preview (guards, FF decode, last-wins collisions, hazards) for every queued row — works any time, no window/arm/token needed">Check queue</button>
+        <button class="btn" id="bq-check" title="read-only full-queue check (burn order, placement policy, RCHK repair-array gate, live row values, collisions) — a PASS unlocks Arm & burn for this EXACT queue for 5 minutes; any queue edit re-locks it">Check queue</button>
         <span class="pill" id="bq-window" title="authoritative burn-window verdict from the live register poll (/api/live window checks) — the campaign HELD chip shows this SAME state">burn window: …</span>
         <span class="note" id="bq-reason"></span>
       </div>
@@ -2693,6 +2693,10 @@ LIVEBOOT = r"""
   let burnPending = false;        // burn campaign running: queued rows without a result show pending
   let burnResultsSig = "";
   let queueVerdicts = {};         // "row:value" -> Check-queue preview verdict (UX66 F5-lite)
+  let checkFp = null;             // preview gate: fingerprint of the LAST
+                                  // queue that PASSED /api/burn/check_queue;
+                                  // any queue edit clears it (server re-
+                                  // verifies the exact queue at start)
 
   // B6: the Check verdict binds to the exact payload — any edit to the burn
   // inputs invalidates it (the check IS the safety contract).
@@ -3213,7 +3217,7 @@ LIVEBOOT = r"""
       for (let i = burnQueue.length - 1; i >= 0; i--)
         if ((burnQueue[i].customRow === undefined || burnQueue[i].customRow === null) &&
             (burnQueue[i].word >>> 0) === w) { burnQueue.splice(i, 1); n++; }
-      if (n) note(`record removed from the queue — plan rows re-assigned`, "warnl");
+      if (n) { checkFp = null; note(`record removed from the queue — plan rows re-assigned`, "warnl"); }
       renderQueue();
     });
     el.querySelectorAll("[data-plan-unqueue-key]").forEach(b => b.onclick = () => {
@@ -3227,7 +3231,7 @@ LIVEBOOT = r"""
           ? "w" + (q.word >>> 0) : "r" + q.customRow + "w" + (q.word >>> 0);
         if (keys.has(qk)) { burnQueue.splice(i, 1); n++; }
       }
-      if (n) note(`${n} record(s) removed from the queue`, "warnl");
+      if (n) { checkFp = null; note(`${n} record(s) removed from the queue`, "warnl"); }
       renderQueue();
     });
   }
@@ -3243,6 +3247,7 @@ LIVEBOOT = r"""
       return;
     }
     burnQueue.push({ word, src, customRow, mirror: !!mirror, kind: kind || "ff" });
+    checkFp = null;
     renderQueue();
   }
   // ---- task 30: Advanced unlocks (tested permanent unlocks) ----
@@ -3418,7 +3423,7 @@ LIVEBOOT = r"""
     if (asg) asg.rows.forEach((a, i) => { if (a) live.add(a.row + ":" + burnQueue[i].word); });
     Object.keys(queueVerdicts).forEach(k => { if (!live.has(k)) delete queueVerdicts[k]; });
     el.querySelectorAll("[data-q-del]").forEach(b => b.onclick = () => {
-      burnQueue.splice(+b.dataset.qDel, 1); renderQueue(); });
+      burnQueue.splice(+b.dataset.qDel, 1); checkFp = null; renderQueue(); });
     updateQueueCard();
   }
   // task 67 (UX66 F4): map the assigned row (or its mirror) to the burn
@@ -3591,7 +3596,7 @@ LIVEBOOT = r"""
     return asg;
   };
   window.__queueProposedBurns = () => { queuePlanRecords(); switchTab("glitch"); };
-  document.getElementById("queue-clear").onclick = () => { burnQueue = []; renderQueue(); };
+  document.getElementById("queue-clear").onclick = () => { burnQueue = []; checkFp = null; renderQueue(); };
   document.getElementById("cq-row").oninput = document.getElementById("cq-value").oninput = () => {
     const v = parseInt($("cq-value").value, 16);
     const el = document.getElementById("cq-decode");
@@ -3887,6 +3892,8 @@ LIVEBOOT = r"""
     const reason = !burnQueue.length ? "queue empty — add records below"
       : campaignRunning ? "campaign already running"
       : !targetBdf ? "no GPU selected"
+      : !checkFp ? "run Check queue first — a passing read-only check of " +
+          "this exact queue is required before burning"
       : !(windowOk || goldilocksNow)
         ? "GPU not Goldilocks — glitch into the window first" : "";
     btn.disabled = !!reason;
@@ -3981,7 +3988,7 @@ LIVEBOOT = r"""
   };
   $("gb-srcrow").oninput = () => { invalidateChecked(); renderSrcDecode(); };
   $("gb-value").oninput = invalidateChecked;
-  $("gb-mirror").onchange = () => { invalidateChecked(); renderQueue(); };
+  $("gb-mirror").onchange = () => { invalidateChecked(); checkFp = null; renderQueue(); };
 
   // ---- burn-form targets derived from the CURRENT card's loaded dump ----
   // No burn-payload field may carry a value that was not derived from this
@@ -4362,10 +4369,11 @@ LIVEBOOT = r"""
     return `Start glitching and BURN ${recs.length} queued record(s) on first Goldilocks?\n` +
       "target " + targetBdf + " — rows " + recs.map(r => r.row).join(", ") +
       " (rows auto-assigned in the safe zone)\n" +
-      "OTP burns are IRREVERSIBLE. The campaign ends only when every burn " +
-      "verifies OK; a burn ABORT is not final — attempts keep firing.\n" +
+      "OTP burns are IRREVERSIBLE. The campaign ends when every burn " +
+      "verifies OK; the FIRST guard abort stops the WHOLE campaign " +
+      "(fail-stop — the queue is invalid once a gate fails).\n" +
       "Burns are permanent OTP writes — a wrong burn can BRICK your GPU " +
-      "permanently. Verify with Preview first. No responsibility is " +
+      "permanently. Verify with Check queue first. No responsibility is " +
       "accepted by the developer.";
   }
   $("gc-start").onclick = async () => {
@@ -4404,27 +4412,33 @@ LIVEBOOT = r"""
   // task 67 (UX66 F5-lite): per-record pre-flight over the EXISTING
   // read-only preview endpoint — the queue, not the payload, gets checked.
   $("bq-check").onclick = async () => {
+    // PREVIEW GATE (proven-tool discipline): ONE server call validates the
+    // whole queue read-only — burn order, per-kind placement policy, RCHK
+    // repair-array gate, live row values, unburnable deltas, last-wins
+    // collisions. A PASS unlocks Arm & burn for THIS EXACT queue (5 min);
+    // any queue edit re-locks it. queue_start refuses without it.
     const recs = queueRecords();
     if (!recs) return;
     const btn = $("bq-check");
     btn.disabled = true;
-    for (const r of recs) {
-      if (r.kind && r.kind !== "ff") {
-        // the FF preview endpoint decodes record shape — direct/IFF kinds
-        // are gated by their own server policies + RCHK at start instead.
-        queueVerdicts[r.row + ":" + r.value] = r.kind === "direct"
-          ? "direct — pair + RCHK gate enforced at start"
-          : "iff — iff-last + blank-slot gate enforced at start";
-        renderQueue();
-        continue;
-      }
-      const j = await jpost("/api/burn/preview",
-                            {row: r.row, value: r.value, mirror: r.mirror,
-                             bdf: targetBdf});
-      queueVerdicts[r.row + ":" + r.value] =
-        j.error ? "error: " + j.error : (j.verdict || "no verdict");
-      renderQueue();
+    const j = await jpost("/api/burn/check_queue",
+                          {records: recs, bdf: targetBdf});
+    if (j.error) {
+      checkFp = null;
+      for (const r of recs)
+        queueVerdicts[r.row + ":" + r.value] = "error: " + j.error;
+      note("check queue: " + j.error, "bad");
+    } else {
+      checkFp = j.fingerprint;
+      for (const r of j.rows)
+        queueVerdicts[r.row + ":" + r.target] =
+          (r.already ? "already burned — no-op" : "OK") +
+          " · " + r.kind + " · delta 0x" + (r.delta >>> 0).toString(16);
+      note(`check queue PASSED — ${j.count} record(s). Arm & burn is ` +
+           `unlocked for THIS exact queue for ${j.fresh_s / 60} min; any ` +
+           `queue change requires a re-check`, "okl");
     }
+    renderQueue();
     btn.disabled = false;
     updateQueueCard();   // owner: re-evaluate Arm & burn after green verdicts
   };
