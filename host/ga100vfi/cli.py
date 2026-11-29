@@ -94,11 +94,11 @@ def cmd_campaign(args) -> int:
     delay = args.delay
     pw = args.pw
     # Mandatory inter-shot VRM rest (mirrors the console campaign worker);
-    # clamped 0-120 s. Skipped on goldilocks/poisoned (break) and on the
-    # nack/lost abort paths, as well as the final attempt.
+    # clamped 0-120 s. Skipped on goldilocks (break), the poisoned-flap
+    # continue, and the nack/lost abort paths, as well as the final attempt.
     cooldown = min(max(args.cooldown, 0.0), 120.0)
     spots: dict[str, dict[str, int]] = {}  # adaptive: "v_dip/delay/pw" -> counts
-    tries = valid = lost = nack = dsov0 = poisoned = 0
+    tries = valid = lost = nack = dsov0 = poisoned = poison_streak = 0
     verdict = None
 
     tele = None
@@ -211,10 +211,18 @@ def cmd_campaign(args) -> int:
                                 outcome = classify_outcome(v)
                                 v_dict = v.as_dict()
                     if outcome == "poisoned":
-                        # dead fuse controller: not a voltage data point
-                        # (never reaches the planner) and it stays poisoned
-                        # until a POWER CYCLE — shooting on is pointless
+                        # 0xBADF____ read: not a voltage data point (never
+                        # reaches the planner). The state is usually a
+                        # TRANSIENT flap that clears within seconds — card
+                        # sn-...9272 flapped 0xBADF010E after shots and
+                        # recovered with NO power cycle (2026-11-29: this
+                        # loop stopped on the first flap ten times; the
+                        # poison-blind dalzy code hit Goldilocks on the same
+                        # card minutes later). Keep shooting; stop only on a
+                        # streak of consecutive poisons (a truly dead
+                        # controller poisons every read).
                         poisoned += 1
+                        poison_streak += 1
                         sh = (v_dict or {}).get("shadow", {})
                         tag = sh.get("FUSECTRL_POISONED",
                                      sh.get("DSOV_POISONED", 0))
@@ -232,11 +240,18 @@ def cmd_campaign(args) -> int:
                                            "nvvdd": rep.nvvdd, "echo": rep.echo},
                                 "verdict": v_dict, "outcome": "poisoned",
                             })
-                        print(f"[{tries}] FUSE CONTROLLER POISONED "
-                              f"(0x{tag:08x}) — stays poisoned until a POWER "
-                              f"CYCLE; stopping this boot", file=sys.stderr,
-                              flush=True)
-                        break
+                        if args.poison_stop and poison_streak >= args.poison_stop:
+                            print(f"[{tries}] FUSE CONTROLLER POISONED "
+                                  f"(0x{tag:08x}) {poison_streak}x in a row — "
+                                  "controller looks truly dead; stopping this "
+                                  "boot", file=sys.stderr, flush=True)
+                            break
+                        print(f"[{tries}] fuse controller poisoned "
+                              f"(0x{tag:08x}) — transient flap "
+                              f"({poison_streak}/{args.poison_stop or 'inf'}), "
+                              "continuing", file=sys.stderr, flush=True)
+                        continue
+                    poison_streak = 0
                     if outcome == "lost":
                         lost += 1
                     else:
@@ -436,6 +451,10 @@ def main(argv=None) -> int:
     camp.add_argument("--port", default="/dev/ttyACM0")
     camp.add_argument("--bdf", default=DEFAULT_BDF)
     camp.add_argument("--budget", type=int, default=500, help="total attempts")
+    camp.add_argument("--poison-stop", type=int, default=5,
+                      help="stop the campaign after N CONSECUTIVE poisoned "
+                           "(0xBADF____) reads; 0 = never stop on poison "
+                           "(single flaps are transient and always skipped)")
     camp.add_argument("--log", default="goldilocks.jsonl",
                       help="on Goldilocks, append time, card serial, and the glitch "
                            "profile as one JSON line to this file")
