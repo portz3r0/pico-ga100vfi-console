@@ -1095,20 +1095,20 @@ def arm_window(rd, wr):
     wr(WDATA_SECURE, 0)                   # opens FUSEWDATA_PLM
     wr(SBFE, 0)
     ws = rd(WDATA_SECURE)
-    if en2 != 1:
-        wr(EN_SW_OVERRIDE, en2)
-        time.sleep(0.05)
     checks.append({"name": "WDATA_SECURE", "value": ws, "want": 0,
                    "ok": ws == 0})
     if ws != 0:
+        if en2 != 1:
+            wr(EN_SW_OVERRIDE, en2)
+            time.sleep(0.05)
         return False, checks
-    # FUSEWDATA_PLM readback FLAPS: the locked-bit position moves between
-    # reads (bit 7 vetoed a whole 29-record campaign at 23:34, bit 9 on the
-    # next poll, bits 4-6 statically while WDATA_SECURE=1). A single read
-    # must not veto a campaign the hardware accepts — poll for a STABLY
-    # open lane: two consecutive all-open reads within ~1.5 s; abort only
-    # if it never settles. A lane that locks mid-write still fails the
-    # per-row VERIFY, so this cannot burn blind.
+    # FUSEWDATA_PLM MUST be read with EN_SW_OVERRIDE=1 still raised — the
+    # proven burn tool checks the write-data privilege inside its EN=1
+    # bracket. With EN restored to 0 the PLM shadow readback shows spurious
+    # locked bits whose POSITION MOVES (bit 7 vetoed the 23:34/23:46
+    # campaigns read-after-restore; a cold poll showed bit 9). Poll briefly
+    # for two consecutive all-open reads anyway; a lane that truly locks
+    # mid-write still fails the per-row VERIFY, so this cannot burn blind.
     plm = 0
     for _try in range(12):
         plm = rd(FUSEWDATA_PLM)
@@ -1117,6 +1117,9 @@ def arm_window(rd, wr):
             if rd(FUSEWDATA_PLM) == 0xFFFFFFFF:
                 break
         time.sleep(0.08)
+    if en2 != 1:
+        wr(EN_SW_OVERRIDE, en2)
+        time.sleep(0.05)
     checks.append({"name": "FUSEWDATA_PLM", "value": plm, "want": 0xFFFFFFFF,
                    "ok": plm == 0xFFFFFFFF})
     return plm == 0xFFFFFFFF, checks
@@ -2773,6 +2776,16 @@ def _burn_records_in_window(bar, records, bdf, params, stats):
             burned_ok.append((rec["row"], rec["value"]))
         elif str(res).startswith("ABORT"):
             stats["burn_aborts"] += 1
+            # FAIL-FAST: a guard abort invalidates the whole queue for this
+            # window — attempting row N+1 after row N failed the same gate
+            # is noise, not progress (owner: "if it aborted for one row it
+            # should be a full stop, the queue is invalid"). Stop the
+            # campaign; the operator fixes the named check and re-arms.
+            stats["burn_stop"] = True
+            _skipped = len(records) - len(results)
+            glog(f">>> FAIL-STOP at row {rec['row']} — campaign stopped"
+                 + (f", {_skipped} record(s) not attempted" if _skipped else ""))
+            break
     # Only an all-success burn is final; an ABORT is logged, not counted,
     # and the caller's loop keeps firing attempts (re-glitch).
     if burn_campaign_final(records, results):
@@ -2786,15 +2799,19 @@ def _burn_records_in_window(bar, records, bdf, params, stats):
         else:
             stats["goldilocks"] = True
     else:
-        glog(">>> burn not final — not holding the window; "
-             "continuing attempts")
+        if stats.get("burn_stop"):
+            glog(">>> burn FULL STOP — queue not burned; the abort line "
+                 "names the failing check — fix it, re-arm, re-start")
+        else:
+            glog(">>> burn not final — not holding the window; "
+                 "continuing attempts")
 
 
 def campaign_worker(params, records):
     stats = {"attempts": 0, "valid": 0, "lost": 0, "nack": 0,
              "poisoned": 0,
              "dsov_zero": 0, "goldilocks": False, "burned": [],
-             "burn_aborts": 0}
+             "burn_aborts": 0, "burn_stop": False}
     with glitch_lock:
         GLITCH["stats"] = stats
     try:
@@ -2984,8 +3001,9 @@ def campaign_worker(params, records):
                 if outcome == "lost":
                     stats["lost"] += 1
                 if outcome == "goldilocks" and (not records
-                                                or stats["goldilocks"]):
-                    break   # burn mode: only an all-VERIFY-OK burn ends it
+                                                or stats["goldilocks"]
+                                                or stats.get("burn_stop")):
+                    break   # burn mode: all-VERIFY-OK burn OR fail-stop ends it
             # Mandatory inter-shot VRM rest: a campaign that fired 100 shots
             # back-to-back in ~2 min fatigued the VRM and turned the results
             # into noise (306 mV read "over", 356 "under"). Reached on the
