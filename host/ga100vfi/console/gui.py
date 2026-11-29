@@ -4179,11 +4179,14 @@ LIVEBOOT = r"""
     btn.disabled = false;
     updateQueueCard();   // owner: re-evaluate Arm & burn after green verdicts
   };
-  $("gc-stop").onclick = () => jpost("/api/glitch/stop", {});  // stop reverts; the 2 s window poll will show closed
+  $("gc-stop").onclick = () => jpost("/api/glitch/stop", {});  // stop reverts the VRM; the fuse-block latch is NOT cleared — the window pill shows the live truth
   $("gc-revert").onclick = async () => {
-    if (!confirm("Revert VRM now — hand PMBus control back? This closes any\n" +
-                 "held Goldilocks window. Do it only after you are done with\n" +
-                 "in-window verification/burns.")) return;
+    if (!confirm("Revert VRM now — hand PMBus control back (PWM-VID restored)?\n\n" +
+                 "NOTE: this does NOT clear the latched fuse-block state. " +
+                 "DSOV/CRC/PRIV keep reading flipped until a COLD BOOT, so the " +
+                 "Goldilocks pill and burn window may stay OPEN and burns still " +
+                 "land. What revert closes is firing further glitch shots " +
+                 "without re-unlock. The live pill/window is the truth.")) return;
     const j = await jpost("/api/revert", {port: $("gc-port").value});
     if (j.error) alert(j.error);
     pollGlitch();
