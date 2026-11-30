@@ -550,6 +550,14 @@ HTML = r"""<!DOCTYPE html>
   <h2>Diagnosis</h2>
   <div class="card verdict" id="verdict"></div>
 
+  <h2>Feature inventory <span class="note">(physical fuse array + live option/CP/repair readouts decoded · read-only)</span></h2>
+  <div class="flexline">
+    <button class="topbadge" id="invbtn" style="cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
+            title="Decodes every unlockable feature from the fuse array. Reads BAR0 directly — the card must be unbound.">Refresh inventory</button>
+    <span class="note" id="invmeta"></span>
+  </div>
+  <div class="card" id="invwrap"><span class="note">Not loaded — press Refresh inventory (full fuse-array read, a few seconds; card must be unbound from the driver).</span></div>
+
   <h2>Silicon topology — GPC / FBP floorsweep</h2>
   <div class="flexline" id="statebtns"></div>
   <div class="legend">
@@ -4943,6 +4951,35 @@ LIVEBOOT = r"""
     renderDrivers();
   };
   $("coldbootbtn").onclick = () => coldReboot();
+  // ---- feature inventory: read-only decode of the fuse array ----
+  const INV_STATUS = {
+    available: ["available", "ok"],
+    blocked:   ["blocked", "bad"],
+    "at-target": ["at target", ""],
+  };
+  async function loadInventory() {
+    const wrap = $("invwrap"), meta = $("invmeta");
+    $("invbtn").disabled = true;
+    wrap.innerHTML = '<span class="note">reading the full fuse array (two passes)…</span>';
+    let j;
+    try { j = await jget("/api/inventory"); }
+    catch (e) { wrap.innerHTML = '<span class="bad">inventory request failed</span>'; $("invbtn").disabled = false; return; }
+    $("invbtn").disabled = false;
+    if (j.error) { wrap.innerHTML = `<span class="bad">${esc(j.error)}</span>`; meta.textContent = ""; return; }
+    meta.textContent = `${j.bdf} · ${j.free_rows} append slots free · IFF starts row ${j.iff_start} · ${j.captured_utc.slice(0, 19)}Z`;
+    wrap.innerHTML = j.features.map(f => {
+      const [txt, cls] = INV_STATUS[f.status] || [f.status, ""];
+      const detail = [f.blocked && `<span class="bad">${esc(f.blocked)}</span>`,
+                      f.notes.map(n => `<div class="note">${esc(n)}</div>`).join("")].filter(Boolean).join("<br>");
+      return `<div style="padding:6px 0;border-bottom:1px solid var(--border,#333)">
+        <b>${esc(f.label)}</b> — <span class="${cls}">${txt}</span><br>
+        <span class="note">${esc(f.summary)}</span><br>
+        <span class="note">${esc(f.defects)}</span>
+        ${detail ? `<details style="margin-top:4px"><summary class="note" style="cursor:pointer">evidence &amp; caveats</summary>${detail}</details>` : ""}
+      </div>`;
+    }).join("");
+  }
+  $("invbtn").onclick = loadInventory;
   // ---- self-update: version indicator + one-click GitHub update ----
   // The pill lives in the header (before this script) so parse-time
   // lookup is safe, but every handler re-resolves anyway (the Activity

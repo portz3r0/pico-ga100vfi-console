@@ -1443,6 +1443,63 @@ def ff_layout(bdf=None):
     return L
 
 
+def inventory_api(bdf=None):
+    """GET /api/inventory — semantic feature inventory, read-only.
+
+    Runs the vendored ff planner's capture + inventory layer against the
+    live card: decodes the physical fuse array together with every
+    option/CP/repair/speed readout and reports each unlockable feature as
+    available / blocked / at-target, with the evidence lines the CLI would
+    print. Capture uses the same EN_SW_OVERRIDE read bracket as the rest
+    of the console; nothing is programmed and the bracket is restored.
+    """
+    bdf, err = resolve_target(bdf)
+    if bdf is None:
+        return {"error": err}
+    if CFG["mock"]:
+        return {"error": "mock mode has no live fuse array"}
+    drv = driver_of(bdf)
+    if drv:
+        return {"error": f"{bdf} is bound to {drv}; the feature inventory "
+                         "reads BAR0 directly and needs the card unbound"}
+    if not card_lock.acquire(timeout=3.0):
+        return {"error": "card busy — another fuse operation holds the lock"}
+    bar = None
+    try:
+        try:
+            from . import ga100_ff as ff
+        except ImportError:
+            import ga100_ff as ff
+        bar = ff.LinuxBar(bdf)
+        snap = ff.capture(bar)
+        features, specs = ff.inventory(snap)
+        out = []
+        for name in ff.FEATURES:
+            f = features[name]
+            if f.blocked:
+                status = "blocked"
+            elif ff.has_changes(snap, f, specs):
+                status = "available"
+            else:
+                status = "at-target"
+            out.append({"name": name, "label": ff.FEATURE_NAMES[name],
+                        "status": status, "summary": f.summary,
+                        "defects": f.defects, "blocked": f.blocked,
+                        "notes": f.notes})
+        return {"bdf": bdf, "captured_utc": snap.captured_utc,
+                "free_rows": len(snap.free_rows), "iff_start": snap.end,
+                "features": out}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    finally:
+        if bar is not None:
+            try:
+                bar.close()
+            except Exception:
+                pass
+        card_lock.release()
+
+
 def ff_policy(layout, row, mirror=False, value=None):
     """Placement-policy verdict for a candidate burn row. Returns a list of
     issues (empty = compliant). Hard-enforced on every burn path.
@@ -5706,6 +5763,10 @@ class Handler(BaseHTTPRequestHandler):
                            "application/json")
             elif path == "/api/ff/layout":
                 self._send(200, json.dumps(ff_layout(qs.get("bdf")),
+                                           default=str),
+                           "application/json")
+            elif path == "/api/inventory":
+                self._send(200, json.dumps(inventory_api(qs.get("bdf")),
                                            default=str),
                            "application/json")
             elif path == "/api/rebrand/plan":
