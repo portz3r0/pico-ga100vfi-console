@@ -3739,7 +3739,17 @@ def _cold_write(path, obj):
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(obj, f)
+        # hard power-cut follows within seconds (sysrq) — the marker
+        # must be on platter, not in the page cache
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(path), os.O_DIRECTORY)
+        os.fsync(dfd)
+        os.close(dfd)
+    except OSError:
+        pass
 
 
 def _arm_wakealarm(off):
@@ -3758,17 +3768,12 @@ def _arm_wakealarm(off):
 
 
 def _sysrq_poweroff():
-    """HiveOS sreboot-style instant power-off: sync, then sysrq 'o'.
-
-    `systemctl poweroff` can take 40-85 s on a service-heavy host —
-    LONGER than the cold-cycle window itself, so the RTC alarm fires
-    DURING the shutdown, the firmware latches the pending RTC event and
-    powers straight back on seconds after S5 (the '15 s window only
-    lasts 3 s' bug, root-caused 2026-11-30). Powering off within ~1 s
-    of arming the alarm keeps the off-window honest on any hardware.
-    Returns True if sysrq was engaged."""
+    """Kernel-level instant power-off (sysrq 'o'). MUST be called within
+    ~1 s of arming the wake alarm — any sync/flush work has to happen
+    BEFORE arming (HiveOS sreboot ordering), otherwise the alarm fires
+    while the OS is still alive and the firmware latches the RTC event,
+    powering the box back on seconds after S5."""
     try:
-        subprocess.run(["sync"], timeout=60)
         with open("/proc/sys/kernel/sysrq", "w") as f:
             f.write("1\n")
         with open("/proc/sysrq-trigger", "w") as f:
@@ -3820,6 +3825,7 @@ def cold_reboot_verify():
         m["attempts"] = att + 1
         m["armed_epoch"] = time.time()
         try:
+            subprocess.run(["sync"], timeout=120)
             m["wake_epoch"] = _arm_wakealarm(need)
             _cold_write(_cold_marker_path(), m)
             glog(f"cold cycle came back early ({off_actual:.0f}s) — "
@@ -3867,6 +3873,11 @@ def system_reboot_api(body):
         _cold_write(_cold_marker_path(),
                     {"armed_epoch": time.time(), "off_s": off,
                      "attempts": 1, "wake_epoch": 0})
+        # flush EVERYTHING before arming — after the alarm goes in, the
+        # only thing allowed to happen is the power-cut (HiveOS sreboot
+        # ordering; a sync between arm and S5 steals seconds off the
+        # window and can fire the alarm while the OS is still alive)
+        subprocess.run(["sync"], timeout=120)
         wake = _arm_wakealarm(off)
         m = json.load(open(_cold_marker_path()))
         m["wake_epoch"] = wake
