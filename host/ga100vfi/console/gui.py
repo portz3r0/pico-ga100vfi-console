@@ -519,7 +519,7 @@ HTML = r"""<!DOCTYPE html>
       <a class="topbadge" href="/api/support_bundle" style="text-decoration:none"
          title="Download console logs + dumps + interpretation trace as one tar.gz — attach it when reporting an issue">Support bundle</a>
       <button class="topbadge" id="coldbootbtn" style="cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
-         title="Full power-off 15 s then RTC re-power — the only true card cold cycle (a warm reboot keeps the card powered)">⏻ Cold reboot 15 s</button>
+         title="Full power-off 60 s then RTC re-power — the only true card cold cycle (a warm reboot keeps the card powered)">⏻ Cold reboot 60 s</button>
       <span class="topbadge" id="coldcycle" style="display:none"></span>
       <button class="topbadge" id="abtn" style="cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
          title="Session history: every console action (campaigns, burns, driver ops, reboots, flashes) with its outcome — persisted across restarts">📜 Activity</button>
@@ -5037,7 +5037,7 @@ LIVEBOOT = r"""
     });
   }
   function coldReboot() {
-    if (!confirm("Cold reboot: host powers OFF for 15 s (RTC wake), then "
+    if (!confirm("Cold reboot: host powers OFF for 60 s (RTC wake), then "
         + "boots.\nThis power-cycles the CARD — a warm reboot does not. "
         + "Continue?")) return;
     const modal = $("reboot-modal"), ph = $("rb-phase"),
@@ -5070,14 +5070,14 @@ LIVEBOOT = r"""
         clearTimeout(to);
         if (!sawDown) {
           sawDown = true;
-          setPhase("OFF — RTC wake ~15 s + boot", "warnl");
+          setPhase("OFF — RTC wake ~60 s + boot", "warnl");
           rl("host is down, waiting for it to come back…");
         }
         setTimeout(pingLoop, 2000);
       });
     }
     rl("POST /api/system/reboot …");
-    jpost("/api/system/reboot", {off_s: 15}).then(j => {
+    jpost("/api/system/reboot", {off_s: 60}).then(j => {
       if (j.error) { rl("error: " + j.error); setPhase("failed", "badl");
                      clearInterval(timer); return; }
       rl("mode: " + j.mode);
