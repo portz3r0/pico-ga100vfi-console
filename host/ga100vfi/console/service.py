@@ -4549,6 +4549,23 @@ def inforom_list_api(bdf=None):
             "card": card, "campaign_running": bool(GLITCH["running"])}
 
 
+def _nvflash_save_ifr(nv, bdf, path):
+    """Save the InfoROM to <path> (*.ifr). nvflash builds disagree on the
+    flag: older ones have --saveinfo; the vendored 5.867 has no --saveinfo
+    at all and saves the InfoROM via --save when the target ends in .ifr
+    (proven 2026-11-30: --saveinfo -> 'Command format not recognized',
+    --save x.ifr -> 'Primary InfoROM (IR) Configuration Data saved').
+    Try --saveinfo first, fall back to --save; return (out, rc) of the
+    attempt that produced a file."""
+    out, rc = _nvflash_run([nv, *_nvflash_dev_args(bdf),
+                            "--saveinfo", path], VBIOS_SAVE_TIMEOUT_S)
+    if rc == 0 and os.path.exists(path):
+        return out, rc
+    out2, rc2 = _nvflash_run([nv, *_nvflash_dev_args(bdf),
+                              "--save", path], VBIOS_SAVE_TIMEOUT_S)
+    return (out2, rc2) if (rc2 == 0 or os.path.exists(path)) else (out, rc)
+
+
 def inforom_backup_run(bdf, journal, dest_dir=None, filename=None):
     """nvflash --saveinfo into <state_dir>/inforom-backups/<serial>-<stamp>
     .ifr (or dest_dir/filename). Journal fsync'd BEFORE the command.
@@ -4575,11 +4592,10 @@ def inforom_backup_run(bdf, journal, dest_dir=None, filename=None):
         if not nv:
             return None, ("nvflash not found — vendored host/bin/nvflash "
                           "missing and no nvflash_path/PATH entry")
-        out, rc = _nvflash_run([nv, *_nvflash_dev_args(bdf),
-                                "--saveinfo", path], VBIOS_SAVE_TIMEOUT_S)
+        out, rc = _nvflash_save_ifr(nv, bdf, path)
         if rc != 0 or not os.path.exists(path):
             tail = "\n".join(out.splitlines()[-15:])
-            return None, f"nvflash --saveinfo failed (rc {rc}):\n{tail}"
+            return None, f"nvflash InfoROM save failed (rc {rc}):\n{tail}"
     bad = _backup_sane(path)
     if bad:
         return None, f"backup verification failed: {bad.replace('VBIOS', 'InfoROM')}"
@@ -4805,8 +4821,7 @@ def inforom_flash_api(body):
         import shutil
         shutil.copyfile(flash_file, vpath)
     else:
-        out2, rc2 = _nvflash_run([nvflash_bin(), *_nvflash_dev_args(bdf),
-                                  "--saveinfo", vpath], VBIOS_SAVE_TIMEOUT_S)
+        out2, rc2 = _nvflash_save_ifr(nvflash_bin(), bdf, vpath)
         if rc2 != 0 or not os.path.exists(vpath):
             return {"ok": False,
                     "error": "flash command finished but READBACK FAILED "
