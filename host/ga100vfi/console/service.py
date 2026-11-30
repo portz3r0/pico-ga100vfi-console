@@ -1475,6 +1475,10 @@ def inventory_api(bdf=None):
         features, specs = ff.inventory(snap)
         out = []
         for name in ff.FEATURES:
+            if name == "p2p":
+                # Owner decision 2026-11-30: the trap-13 retarget stays out of
+                # the console — reworking factory IFF rows is not offered here.
+                continue
             f = features[name]
             if f.blocked:
                 status = "blocked"
