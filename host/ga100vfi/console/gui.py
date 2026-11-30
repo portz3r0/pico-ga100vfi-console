@@ -3450,6 +3450,32 @@ LIVEBOOT = r"""
     if (res === "ALREADY BURNED") return `<span class="tag prop-tag">ALREADY BURNED</span>`;
     return `<b class="bad">${esc(String(res))}</b>`;   // ABORT … / VERIFY FAIL / …
   }
+  // Owner rule (2026-11-30): a finished burn campaign EMPTIES what it
+  // burned — every queue record the server reported VERIFY OK or ALREADY
+  // BURNED leaves the queue once the live dump confirms the word is
+  // present (the presence check guards a NEW entry landing on a row that
+  // carries a stale result from an older campaign — it must not vanish
+  // unburned). Aborted/failed records STAY: fail-stop means the queue is
+  // invalid and the operator must see exactly what was attempted.
+  function pruneBurnedQueue(j) {
+    if (!burnResults || j.running || !burnQueue.length) return;
+    const ok = r => r === "VERIFY OK" || r === "ALREADY BURNED";
+    const asg = assignRows(burnQueue);
+    if (!asg) return;
+    const drop = [];
+    burnQueue.forEach((q, i) => {
+      const a = asg.rows[i];
+      if (!a || !ok(burnResults[a.row])) return;
+      if (a.mirror && !ok(burnResults[a.row + 1])) return;
+      if (q.kind && q.kind !== "ff") { drop.push(i); return; }
+      const st = lastWinsStatus(q.word);   // FF: only drop once the dump shows it
+      if (st && st.state === "present") drop.push(i);
+    });
+    if (!drop.length) return;
+    for (let i = drop.length - 1; i >= 0; i--) burnQueue.splice(drop[i], 1);
+    checkFp = null;                        // queue changed — re-check before next burn
+    renderQueue();
+  }
   // ---- shared free-row assignment (task 27, single source) ----
   // The layout rows are assigned against: the live card's FF layout when
   // present, else the SHOWN dump's own ff_layout (embedded by dumps_get
@@ -4289,6 +4315,9 @@ LIVEBOOT = r"""
         burnPending = !!j.running;
         renderQueue();
       }
+      // owner rule: once the campaign is over, burned records leave the
+      // queue (re-evaluated every poll until the live dump confirms them)
+      pruneBurnedQueue(j);
     }
     $("gc-stop").disabled = !j.running;
     $("gc-start").disabled = !!j.running || !portOk || goldilocksNow;
