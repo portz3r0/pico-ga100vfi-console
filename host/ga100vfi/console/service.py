@@ -3864,7 +3864,7 @@ def system_reboot_api(body):
     if CFG["mock"]:
         return {"ok": True, "mode": "mock",
                 "note": "reboot skipped in mock mode — host untouched"}
-    off = min(max(int(body.get("off_s", 15)), 5), 3600)
+    off = min(max(int(body.get("off_s", 60)), 5), 3600)
     err = ""
     try:
         # HiveOS sreboot ordering: record intent, arm the alarm LAST,
