@@ -2626,7 +2626,7 @@ LIVEBOOT = r"""
         <label class="checkline" title="apply the proven 2-byte identity patch to a COPY when the image device-id disagrees with the card">patch ids on mismatch</label>
         <input type="checkbox" id="ir-patchids">
         <button class="btn danger" id="ir-flash" disabled>⚡ Flash selected InfoROM</button>
-        <button class="btn" id="ir-ecc" title="patch_inforom.py apply --enable-ecc (vendored, 0x20B5-patched): dry-run first, then flash; asks for a backup dir">🔐 InfoROM patch for ECC</button>
+        <button class="btn" id="ir-ecc" title="patch_inforom.py apply --enable-ecc (vendored, 0x20B5-patched): dry-run first, then flash; picks the backup dir in the browser">🔐 InfoROM patch for ECC</button>
         <button class="btn" id="ir-refresh" title="re-read driver state, nvflash, backups, card ids">⟳</button>
       </div>
       <div class="note" id="ir-backupinfo" style="margin-top:6px"></div>
@@ -4789,6 +4789,8 @@ LIVEBOOT = r"""
       <div class="frow" style="align-items:center">
         <b id="ir-mtitle">Choose InfoROM (.ifr)</b>
         <span class="note" id="ir-bdir" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+        <button class="btn" id="ir-bdefault" style="display:none" title="leave the backup dir empty — the console state dir /inforom-backups is used">use console default</button>
+        <button class="btn" id="ir-bseldir" style="display:none">✔ select this dir</button>
         <button class="btn" id="ir-bup">↑ parent</button>
         <button class="btn" id="ir-bclose">✕ close</button>
       </div>
@@ -4798,27 +4800,46 @@ LIVEBOOT = r"""
     m.querySelector("#ir-bclose").onclick = () => { m.style.display = "none"; };
     return m;
   }
-  async function irBrowse(dir) {
+  // irBrowse doubles as a DIRECTORY picker (mode "dir"): the ECC backup
+  // dir must be browsed, not typed — a mistyped path silently scatters
+  // backups (owner: selector, not an input field). In dir mode only
+  // subdirectories are selectable and the header gains "select this dir".
+  async function irBrowse(dir, mode, onpickdir) {
+    const dirmode = mode === "dir";
     const m = irModal();
     m.style.display = "flex";
     const j = await jget("/api/inforom/browse" +
                          (dir ? "?dir=" + encodeURIComponent(dir) : ""));
+    $("ir-mtitle").textContent = dirmode ? "Choose backup directory"
+                                         : "Choose InfoROM (.ifr)";
     $("ir-bdir").textContent = j.dir || j.error || "";
     $("ir-bup").disabled = !j.parent;
-    if (j.parent) $("ir-bup").onclick = () => irBrowse(j.parent);
+    if (j.parent) $("ir-bup").onclick = () => irBrowse(j.parent, mode, onpickdir);
+    $("ir-bseldir").style.display = dirmode ? "" : "none";
+    $("ir-bdefault").style.display = dirmode ? "" : "none";
+    $("ir-bseldir").onclick = () => {
+      m.style.display = "none";
+      if (onpickdir) onpickdir(j.dir || "");
+    };
+    $("ir-bdefault").onclick = () => {
+      m.style.display = "none";
+      if (onpickdir) onpickdir("");
+    };
     const rows = [];
     if (j.error) rows.push(`<div class="note">${esc(j.error)}</div>`);
     for (const d of (j.dirs || []))
       rows.push(`<div class="dumptrow" data-bdir="${esc(d)}">📁 ${esc(d)}/</div>`);
-    for (const r of (j.ifrs || []))
-      rows.push(`<div class="dumptrow mono" data-bifr="${esc(r.path)}" ` +
-        `data-bsize="${r.size}" data-bmd5="${esc(r.md5)}">💾 ${esc(r.name)} ` +
-        `<span class="note">${r.size} B · md5 ${esc(r.md5)}</span></div>`);
+    if (!dirmode)
+      for (const r of (j.ifrs || []))
+        rows.push(`<div class="dumptrow mono" data-bifr="${esc(r.path)}" ` +
+          `data-bsize="${r.size}" data-bmd5="${esc(r.md5)}">💾 ${esc(r.name)} ` +
+          `<span class="note">${r.size} B · md5 ${esc(r.md5)}</span></div>`);
     const list = $("ir-blist");
     list.innerHTML = rows.join("") ||
-      `<div class="note">no subdirectories, no *.ifr files here</div>`;
+      (dirmode ? `<div class="note">no subdirectories here — "select this dir" picks the current one</div>`
+               : `<div class="note">no subdirectories, no *.ifr files here</div>`);
     list.querySelectorAll("[data-bdir]").forEach(
-      el => el.onclick = () => irBrowse(j.dir + "/" + el.dataset.bdir));
+      el => el.onclick = () => irBrowse(j.dir + "/" + el.dataset.bdir, mode, onpickdir));
     list.querySelectorAll("[data-bifr]").forEach(el => el.onclick = () => {
       irFile = {path: el.dataset.bifr, size: +el.dataset.bsize,
                 md5: el.dataset.bmd5};
@@ -4882,16 +4903,18 @@ LIVEBOOT = r"""
              j.ok ? "okl" : "warn");
     } finally { irRefresh(); }
   };
-  $("ir-ecc").onclick = async () => {
-    const bdir = prompt(
-      "Backup directory for the InfoROM backup (persistent storage — " +
-      "gpu-unlock patch_inforom.py --backup-dir).\nLeave empty for the " +
-      "console default (state dir /inforom-backups):",
-      localStorage.getItem("ga100.eccdir") || "");
-    if (bdir === null) return;                 // cancelled
-    localStorage.setItem("ga100.eccdir", bdir);
+  // The ECC patch backup dir is PICKED through the directory browser, not
+  // typed (owner rule) — a mistyped path silently scatters backups.
+  $("ir-ecc").onclick = () => {
+    irBrowse(localStorage.getItem("ga100.eccdir") || "", "dir", (bdir) => {
+      localStorage.setItem("ga100.eccdir", bdir);
+      runEccPatch(bdir);
+    });
+  };
+  async function runEccPatch(bdir) {
     if (!confirm(`Patch InfoROM on ${irGpu() || "the default GPU"} with\n` +
       `gpu-unlock patch_inforom.py apply --enable-ecc\n\n` +
+      `Backups go to: ${bdir || "console default (state dir /inforom-backups)"}\n\n` +
       `A --dry-run (backup + patch, no write) runs FIRST and the apply\n` +
       `aborts if it fails. ECC activates at the next COLD BOOT (PSU off),\n` +
       `verify after with nvidia-smi -q -d ECC.\n\nProceed?`)) return;
@@ -4908,7 +4931,7 @@ LIVEBOOT = r"""
                   : (j.error || "apply FAILED — read the steps above"),
              j.ok ? "okl" : "warn");
     } finally { btn.disabled = false; }
-  };
+  }
   irRefresh();
   setInterval(() => { if (!document.hidden) irRefresh(); }, 5000);
 
