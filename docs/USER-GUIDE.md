@@ -206,7 +206,7 @@ running systemd service can also update itself in place — see *Self-update*.
     took effect. The Proposed burns panel recomputes against the new dump —
     a completed unlock shows `no burns proposed — card already at intended
     state`. A warm `reboot` does **not** power-cycle the card; use the
-    header `⏻ Cold reboot 15 s` button (full power-off, then RTC wake —
+    header `⏻ Cold reboot 60 s` button (full power-off, then RTC wake —
     see *Header controls*) or power-cycle by hand. Close a held window
     earlier with `⟲ Revert VRM` if you are done in-window.
 12. **Verify unlock** under the driver: `Load nvidia`, GPU Info tab —
@@ -229,7 +229,7 @@ running systemd service can also update itself in place — see *Self-update*.
 | `⬆ Update` button | appears only when an update is available: fetches the configured GitHub branch, hard-resets the deployed checkout onto it, rewrites the `.git_sha` deploy artifact, journals a `console_update` entry, and the service re-execs itself (~3 s); the page polls until the new version answers and reloads. Refusals: `deployed tree is not a git checkout`, `campaign running — the update restart` would kill it, and a dirty dev checkout without the `.git_sha` artifact refuses unless forced. Burns and flashes are separate processes and unaffected |
 | `Saved dumps` | opens the history picker `Saved dumps — newest first`: every saved dump of **any** card (serial, dump time, row count, `driver-bound` / `UNVERIFIED` flags, `(current card)` tag); click an entry to browse it; `Close ✕` dismisses; `Dedupe` dry-runs a content-identical dump cleanup (each identical group keeps its oldest dump) and deletes only on confirm |
 | `Support bundle` | one tar.gz of logs + dumps + live snapshot + interpretation trace, built fully in memory (never a partial download) |
-| `⏻ Cold reboot 15 s` | cold-cycles the **host**: arms `/sys/class/rtc/rtc0/wakealarm` +N s and powers off (S5); the RTC re-powers the machine. A warm reboot keeps the card powered, so this is the only true card cold cycle from the console (assumption: BIOS allows RTC wake and AC is present — the code notes both; on any failure it falls back to a warm reboot and says so). Opens a `⏻ Cold reboot` confirm dialog |
+| `⏻ Cold reboot 60 s` | cold-cycles the **host**: full power-off for 60 s with RTC re-power (`/sys/class/rtc/rtc0/wakealarm`), self-verifying — the console arms the alarm LAST, fsyncs a cold marker BEFORE arming, and on return confirms the cycle actually happened (HiveOS `sreboot` ordering; BMC-independent, works on any hardware). A warm reboot keeps the card powered, so this is the only true card cold cycle from the console (assumption: BIOS allows RTC wake and AC is present — on any failure it falls back to a warm reboot and says so). Opens a `⏻ Cold reboot` confirm dialog |
 | `📜 Activity — session history` | modal listing every console action + outcome of the session, persisted server-side (`/api/actions`) |
 
 ### Fuse Explorer
@@ -244,7 +244,7 @@ Live pure-read view of the target card. Controls and indicators:
 | Control / indicator | Behavior |
 |---|---|
 | live pill | `● live —` + timestamp · paused state (server poller pauses while a driver is bound — the snapshot explains itself: `live view paused`, and raw BAR0 reads under GSP can wedge the card; unload on Drivers to resume) · error state prefixed `⚠ ` with the server's reason (e.g. `BAR0 unreadable` — normal mid-glitch) |
-| GPU selector | lists **detected** GA100s only (multi-GPU hosts); the effective default carries a `(default)` suffix; an amber banner appears when the console follows a card other than the configured BDF |
+| GPU selector | lists **detected** GA100s only (multi-GPU hosts); the effective default carries a `(default)` suffix; an amber banner appears when the console follows a card other than the configured BDF. A saved target that no longer exists (card moved slots, host swapped) is **auto-retargeted** to the detected default — the whole console follows the real card instead of polling a ghost BDF |
 | page poll | heavy register-grid redraw rate; default **off** — the interpretation feed, dmesg tail, campaign log and GPU monitor refresh regardless, and all pollers pause when the browser tab is hidden |
 | `⟳ Run full dump` | rows 0–487 via fuse `CMD_READ` + hex window, archived to `<state-dir>/dumps/sn-<serial>/<ts>/` (board-serial-keyed; `bdf-<bdf>/<ts>/` when the serial is unreadable); refused while a campaign runs; when no GA100 is present it reports `no GA100 present on this host` — it never dumps the pinned `--bdf` of an absent card |
 | empty state | with no dump on screen: `No dump yet for this card` (card present, never dumped) or `No GA100 present — nothing live to show.` (card-less boot) + a `Browse saved dumps` button; the dump-derived panels stay hidden until there is real data |
@@ -316,6 +316,21 @@ readback cannot be trusted like an unbound one. Details:
 
 ![Capture consent panel](images/console-capture-consent.png)
 
+**Feature inventory.** Below the diagnosis card, `Refresh inventory`
+(`/api/inventory`) decodes **every unlockable feature** straight from the
+physical fuse array plus the live option/CP/repair readouts — SMs, VRAM
+partitions, NVLink, PCIe, DEVID identity, SM/FP64/int8 speed selectors, MIG
+system pipes, NVDEC/NVJPG/OFA, ECC + row-remap + poison, OpenGL, VGX — and
+renders one row per feature with its state: **at-target** (green — nothing
+to burn), **available** (burnable now, with the evidence and caveats
+expandable per row), or blocked/not-applicable. It also reports free FF rows
+and where the IFF window starts. The panel is strictly read-only, takes a
+few seconds (full fuse-array read), and requires the card **unbound from the
+driver** — with a driver bound it refuses instead of guessing. Zero-delta
+features (e.g. media engines already open at FF level on a CMP SKU) show
+at-target with no burn proposed, so the burn queue only ever fills with real
+gaps.
+
 ### Glitch & Burn
 
 ![Glitch & Burn tab — burn payload and campaign panels](images/console-glitch-burn.png)
@@ -334,7 +349,7 @@ card serial, host name, IP addresses, username and home paths are masked.*
 | `Tag legend` | collapsible card explaining every badge (`PROPOSED`, `VERIFIED`/`UNVERIFIED`, `TESTED · EXTERNAL`/`INTERNAL`, `ALREADY PRESENT`, `PARTIALLY PRESENT`, `SUPERSEDED`, `MANUAL`, `NO FREE ROW`) and the two axes: TESTED = the burn was executed and cards worked; VERIFIED = we know what the word does |
 | `Glitch campaign` | fields: `v_dip mV`, `pulses`, `pw µs`, `gap µs`, `delay`, `t_dip µs` (dip timing vs `PEX_RST` release; −60 = the proven regime), `Cooldown s`, `max attempts`, `v_dip strategy` (`fixed v_dip` or `adaptive 3D (v_dip · delay · pw)` — in adaptive the fixed v_dip is ignored), `adaptive v min mV` / `adaptive v max mV`, and the `Lab in-window single-pulse (UNVERIFIED here)` preset for bounded A/B sweeps; `pico port` + `⟳ rescan` + `⚡ Flash Pico 2` (sends `b` to the port for a BOOTSEL reboot, writes the `.uf2` stored on this host, reads the firmware banner back); `Goldilocks window` dropdown `hold open — no revert (default)` / `auto-revert VRM`; `▶ Start campaign` / `■ Stop` / `⟲ Revert VRM` (Revert hands PMBus back, closing a held window; refused while a campaign owns the Pico); `autoscroll` for the log |
 | stats chips + log | attempts / valid / lost / nack / dsov=0 / goldilocks / burn aborts; on finish: `campaign ended holding the window` + the live window verdict, or `IMAGE VERIFY FAILED` + `— window NOT held` (event + live state); per-shot log lines |
-| `Burn queue — arm & burn in one action` | sits directly under the Glitch campaign card; the page's **only burn trigger**. `⚡ Arm & burn queue` arms and starts the burn campaign in ONE request (`POST /api/burn/queue_start` — no 120 s TTL race; disabled with a one-line reason: `queue empty — add records below` / `campaign already running` / `no GPU selected` / `GPU not Goldilocks — glitch into the window first`). `Check queue` previews every queued record read-only and stamps each row with a `preview:` verdict. Records all burn in **one** Goldilocks window, rendered as a table (# | Word | Target row | Field | Status | Via | action); while/after a burn campaign the Status column shows the server's per-record result (`VERIFY OK` green / `ALREADY BURNED` amber / `ABORT …` red / `pending` dim); rows are assigned per-block last-wins in the safe zone (mirror consumes an even/odd pair) and shown per entry (`row N`, plus `+ mirror`); a typed custom row is reserved before auto-allocation and a row claimed twice blocks the queue (`claimed by two records`); a word whose block has no free row shows `NO FREE ROW (block`; a force-queued already-present word carries the amber tag `already present — likely no-op`; the server re-validates every row |
+| `Burn queue — arm & burn in one action` | sits directly under the Glitch campaign card; the page's **only burn trigger**. `⚡ Arm & burn queue` arms and starts the burn campaign in ONE request (`POST /api/burn/queue_start` — no 120 s TTL race; disabled with a one-line reason: `queue empty — add records below` / `campaign already running` / `no GPU selected` / `GPU not Goldilocks — glitch into the window first`). **Preview gate:** `Check queue` must pass first — it previews every queued record read-only, stamps each row with a `preview:` verdict, and Arm & burn refuses until the exact queue fingerprint has passed (any queue edit clears the pass). Records all burn in **one** Goldilocks window, rendered as a table (# | Word | Target row | Field | Status | Via | action); while/after a burn campaign the Status column shows the server's per-record result (`VERIFY OK` green / `ALREADY BURNED` amber / `ABORT …` red / `pending` dim); **when a campaign finishes, every record that burned (or was already burned) is automatically pruned from the queue** — the queue empties itself as burns complete, while aborted/failed records stay put so the invalid queue stays visible (fail-stop). FF, PLM **direct** and SS0/SS1 **IFF-macro** records all queue in one campaign (`kind` badges mark the non-FF rows; direct mirror pairs burn together, the RCHK repair-array gate guards direct rows). Rows are assigned per-block last-wins in the safe zone (mirror consumes an even/odd pair) and shown per entry (`row N`, plus `+ mirror`); a typed custom row is reserved before auto-allocation and a row claimed twice blocks the queue (`claimed by two records`); a word whose block has no free row shows `NO FREE ROW (block`; a force-queued already-present word carries the amber tag `already present — likely no-op`; the server re-validates every row |
 
 **Check panel semantics.** The top line is `SAFE TO BURN` / `REFUSED` and
 keys off the **window checks only** — `DSOV`=0, `CRC_STATUS` == 0x55, loader
@@ -410,10 +425,13 @@ caveats before touching it:
   UI; the full tag legend lives on the same tab (see `Tag legend` above).
 - FF-record steps are queueable and show concrete target rows from the same
   allocator as the queue (`+ queue` enqueues the selected steps;
-  `select all FF words` / `select none` set them). Steps outside the
-  queue's path are badged `MANUAL`: DIRECT rows (<222) show
-  `DIRECT row — manual burn path (queue burns FF records only)`, IFF words
-  show `IFF word — manual burn path (ff_policy refuses bit 5)`.
+  `select all FF words` / `select none` set them). PLM column-fuse rows
+  (main-array/FPF **direct** deltas, mirrored pairs) and the SS0/SS1
+  **IFF-macro** words are queueable too (`kind=direct` / `kind=iff`) — one
+  campaign burns FF + direct + IFF records under the same window, matching
+  the reference recipe order; direct pairs must queue together and the
+  RCHK repair-array gate refuses direct rows colliding with live RIR
+  repair entries.
 - Last-wins presence applies here too: items badge
   `ALREADY PRESENT — no burn needed` or `PARTIALLY PRESENT` against the
   shown dump.
@@ -446,9 +464,11 @@ NVML and would auto-load the driver back.
 module-unloaded guard as the VBIOS panel, plus a `card ids: …` pill showing
 the card's device/subsystem ids that the gate will compare against.
 Controls: `📁 Choose InfoROM (.ifr)…` (picker over `*.ifr`,
-`/api/inforom/browse`), `💾 Save current InfoROM` (`nvflash --saveinfo`,
-verified), `patch ids on mismatch` checkbox, `⚡ Flash selected InfoROM`,
-`🔐 InfoROM patch for ECC`. The flash flow (`/api/inforom/flash`):
+`/api/inforom/browse`), `💾 Save current InfoROM` (verified; uses
+`nvflash --saveinfo` where the build has it and automatically falls back to
+`--save <file>.ifr` on builds that don't — vendored nvflash 5.867 rejects
+`--saveinfo` outright), `patch ids on mismatch` checkbox,
+`⚡ Flash selected InfoROM`, `🔐 InfoROM patch for ECC`. The flash flow (`/api/inforom/flash`):
 confirm → **device-id gate** — the ROM-object device id inside the `.ifr`
 must match the card's PCI device id; a mismatch refuses unless `patch ids`
 is ticked, which applies the proven 2-byte identity patch to a **copy**
@@ -461,9 +481,11 @@ card`; a failed readback reports `READBACK FAILED` and tells you to re-read
 before any further write.
 
 **ECC patch button** (`🔐 InfoROM patch for ECC`): runs the vendored
-gpu-unlock `patch_inforom.py apply --enable-ecc` flow. It first **prompts
-for a backup directory** (persistent storage; leave empty for the console
-default under the state dir — an unwritable directory refuses with
+gpu-unlock `patch_inforom.py apply --enable-ecc` flow. It first opens the
+**backup-directory browser** (the same file-picker modal, directory mode:
+browse real directories, `✔ select this dir` or `use console default` —
+no typed paths, so a mistyped dir can't scatter backups; the chosen dir is
+echoed in the confirm dialog; an unwritable directory refuses with
 `backup dir not writable`), then **always runs `--dry-run` first** (backup +
 patch, no write) and refuses to proceed if that fails
 (`dry-run failed — NOTHING written`). Only then the real apply, gated on an
