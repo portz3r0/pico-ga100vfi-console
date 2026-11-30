@@ -1188,11 +1188,14 @@ function renderProposedBurns() {
 // null/absent -> the stock view falls back to the now state and says so.
 async function fetchStock() {
   try {
-    // same selector key the GPU picker (script 2) writes; script-local
-    // helper because bdfQs lives in the other script's closure
+    // The baseline must belong to the card whose DATA is displayed, not
+    // the picker: prefer the loaded dump's board serial (the baseline key),
+    // fall back to the selector's bdf when no dump is loaded.
+    const s = (typeof D !== "undefined" && D && D.serial) ? String(D.serial) : "";
     const b = localStorage.getItem("ga100.bdf") || "";
-    const r = await fetch("/api/stock" + (b ? "?bdf=" + encodeURIComponent(b) : ""),
-                          { cache: "no-store" });
+    const qs = s ? "?serial=" + encodeURIComponent(s)
+                 : (b ? "?bdf=" + encodeURIComponent(b) : "");
+    const r = await fetch("/api/stock" + qs, { cache: "no-store" });
     const j = await r.json();
     STOCK = j.stock || null;
     STOCK_NOTE = j.provenance || j.reason || "";
@@ -1949,6 +1952,7 @@ LIVEBOOT = r"""
     Object.assign(D, j); D.hexnonzero = hex || [];
     renderAll(); renderPlan(); renderQueue();
     refreshBurnFormDefaults();   // burn-form targets follow the newly loaded dump
+    fetchStock();                // stock baseline follows the displayed card
   }
   async function pickDump(dir) {
     try {

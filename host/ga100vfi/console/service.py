@@ -5383,16 +5383,24 @@ def seed_stock_baseline(serial, d):
             pass
 
 
-def stock_api(bdf=None):
-    """GET /api/stock — the SELECTED card's stock baseline (?bdf=, default
-    card when absent/unrecognized): {serial, stock, provenance, is_current}.
-    `stock` is null with a `reason` when no GA100 is present, its serial is
-    unreadable, or no baseline has been recorded for it yet."""
-    bdf = _target_bdf(bdf)
-    if not bdf:
-        return {"serial": None, "stock": None, "provenance": None,
-                "is_current": False, "reason": NO_GA100}
-    serial, _src = card_serial(bdf)
+def stock_api(bdf=None, serial=None):
+    """GET /api/stock — the stock baseline of the card whose DATA is on
+    screen: ?serial= (the displayed dump's board serial — the baseline key)
+    wins; else ?bdf= (the UI's GPU selector); else the effective default.
+    Returns {serial, stock, provenance, is_current}. `stock` is null with a
+    `reason` when no GA100 is present, its serial is unreadable, or no
+    baseline has been recorded for it yet."""
+    if serial:
+        serial = str(serial).strip()
+    if not serial:
+        bdf = _target_bdf(bdf)
+        if not bdf:
+            return {"serial": None, "stock": None, "provenance": None,
+                    "is_current": False, "reason": NO_GA100}
+        serial, _src = card_serial(bdf)
+    else:
+        bdf = _target_bdf(bdf)
+    is_cur = bool(serial) and serial == present_card_serial(bdf)
     if not serial:
         return {"serial": None, "stock": None, "provenance": None,
                 "is_current": False,
@@ -5403,13 +5411,13 @@ def stock_api(bdf=None):
             stock = json.load(f)
     except FileNotFoundError:
         return {"serial": serial, "stock": None, "provenance": None,
-                "is_current": True,
+                "is_current": is_cur,
                 "reason": "no stock baseline recorded yet — this dump is "
                           "the first record"}
     except (OSError, ValueError) as e:
         return {"serial": serial, "stock": None, "provenance": None,
-                "is_current": True, "reason": f"stock.json unreadable: {e}"}
-    return {"serial": serial, "stock": stock, "is_current": True,
+                "is_current": is_cur, "reason": f"stock.json unreadable: {e}"}
+    return {"serial": serial, "stock": stock, "is_current": is_cur,
             "provenance": stock.get("stock_provenance")}
 
 
@@ -5761,7 +5769,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, json.dumps(payload, default=str),
                            "application/json")
             elif path == "/api/stock":
-                self._send(200, json.dumps(stock_api(qs.get("bdf")), default=str),
+                self._send(200, json.dumps(
+                    stock_api(qs.get("bdf"), qs.get("serial")), default=str),
                            "application/json")
             elif path == "/api/glitch/status":
                 self._send(200, json.dumps(glitch_status(), default=str),
