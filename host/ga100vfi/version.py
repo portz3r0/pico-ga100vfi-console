@@ -24,7 +24,7 @@ import re
 import subprocess
 from pathlib import Path
 
-VERSION = "1.0.3"
+VERSION = "1.0.1"
 
 _PKG = Path(__file__).resolve().parent
 _FINGERPRINT_FILES = (_PKG / "version.py",
