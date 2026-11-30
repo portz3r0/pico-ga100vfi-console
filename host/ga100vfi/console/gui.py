@@ -1050,7 +1050,8 @@ function renderTpc() {
     `<span class="pill badl">defective: <b>${tot.tpc_def} TPC / ${tot.sm_def} SM</b></span>` +
     `<span class="pill warnl">unlock headroom: <b>${tot.tpc_recov} TPC / ${tot.sm_recov} SM</b></span>` +
     `</div>` +
-    `<div class="note" style="margin-top:8px">Defective bits are this card's own silicon and are ` +
+    `<div class="note" style="margin-top:8px"><b>Card ${esc(D.serial || "?")} · ${esc(D.bdf || "?")}</b> — ` +
+    `defective bits are this card's own silicon and are ` +
     `identical in all three states. ` +
     (curState === "stock"
       ? (STOCK
@@ -1187,7 +1188,11 @@ function renderProposedBurns() {
 // null/absent -> the stock view falls back to the now state and says so.
 async function fetchStock() {
   try {
-    const r = await fetch("/api/stock", { cache: "no-store" });
+    // same selector key the GPU picker (script 2) writes; script-local
+    // helper because bdfQs lives in the other script's closure
+    const b = localStorage.getItem("ga100.bdf") || "";
+    const r = await fetch("/api/stock" + (b ? "?bdf=" + encodeURIComponent(b) : ""),
+                          { cache: "no-store" });
     const j = await r.json();
     STOCK = j.stock || null;
     STOCK_NOTE = j.provenance || j.reason || "";
@@ -1910,7 +1915,7 @@ LIVEBOOT = r"""
     const list = document.getElementById("dumplist");
     list.innerHTML = '<span class="note">loading saved dumps…</span>';
     let arr;
-    try { arr = await jget("/api/dumps"); }
+    try { arr = await jget("/api/dumps" + bdfQs()); }
     catch (e) { list.innerHTML = '<span class="bad">⚠ ' + esc(String(e)) + "</span>"; return; }
     if (!arr.length) { list.innerHTML = '<span class="note">no saved dumps yet.</span>'; return; }
     list.innerHTML = arr.map(e => {
@@ -1981,7 +1986,7 @@ LIVEBOOT = r"""
     document.getElementById("dumpsrc").style.display = "none";
     document.getElementById("dumpwrap").classList.remove("stale");
     try {
-      const arr = await jget("/api/dumps");
+      const arr = await jget("/api/dumps" + bdfQs());
       const cur = (arr || []).find(e => e.current && !e.unreadable);
       if (cur) {
         const j = await jget("/api/dumps/get?dir=" + encodeURIComponent(cur.dir));
@@ -2061,7 +2066,7 @@ LIVEBOOT = r"""
         else localStorage.removeItem("ga100.bdf");
         note("GPU target switched to " + (sel.value || "default") +
              " — reloading…", "warnl");
-        fetchLive(true); fullDump();
+        fetchLive(true); fullDump(); fetchStock();
       };
     } catch (e) { /* static mode or service error: keep default only */ }
   }

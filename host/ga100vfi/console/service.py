@@ -5057,22 +5057,35 @@ def _bundle_dump_dirs():
     return sorted(dirs, key=os.path.getmtime)
 
 
-def present_card_serial():
-    """Serial of the card physically present now (the default-target card),
-    or None when no GA100 is detected or the serial can't be read."""
-    bdf = effective_bdf(fd.find_ga100s())
+def _target_bdf(bdf=None):
+    """BDF the per-card endpoints should resolve: the explicitly requested
+    one when it is a detected GA100 (the UI's GPU selector), else the
+    effective default. Never a ghost: a stale selection falls back."""
+    det = fd.find_ga100s()
+    if bdf:
+        entries = [d.get("bdf") if isinstance(d, dict) else d for d in det]
+        if bdf in entries:
+            return bdf
+    return effective_bdf(det)
+
+
+def present_card_serial(bdf=None):
+    """Serial of the card present now at the target BDF (selected card when
+    given, else the default-target card), or None when no GA100 is detected
+    or the serial can't be read."""
+    bdf = _target_bdf(bdf)
     if not bdf:
         return None
     serial, _src = card_serial(bdf)
     return serial
 
 
-def dumps_list():
+def dumps_list(bdf=None):
     """GET /api/dumps — every saved dump, newest first, for the history
-    browser. `current` marks dumps of the card present now. An unreadable
-    dump dir becomes an {dir, unreadable} entry — one bad dir never 500s
-    the listing."""
-    cur = present_card_serial()
+    browser. `current` marks dumps of the card selected now (?bdf=, default
+    card when absent/unrecognized). An unreadable dump dir becomes an
+    {dir, unreadable} entry — one bad dir never 500s the listing."""
+    cur = present_card_serial(bdf)
     out = []
     for dd in reversed(_bundle_dump_dirs()):
         rel = os.path.relpath(dd, dumps_dir())
@@ -5370,12 +5383,12 @@ def seed_stock_baseline(serial, d):
             pass
 
 
-def stock_api():
-    """GET /api/stock — the PRESENT card's stock baseline:
-    {serial, stock, provenance, is_current}. `stock` is null with a
-    `reason` when no GA100 is present, its serial is unreadable, or no
-    baseline has been recorded for it yet."""
-    bdf = effective_bdf(fd.find_ga100s())
+def stock_api(bdf=None):
+    """GET /api/stock — the SELECTED card's stock baseline (?bdf=, default
+    card when absent/unrecognized): {serial, stock, provenance, is_current}.
+    `stock` is null with a `reason` when no GA100 is present, its serial is
+    unreadable, or no baseline has been recorded for it yet."""
+    bdf = _target_bdf(bdf)
     if not bdf:
         return {"serial": None, "stock": None, "provenance": None,
                 "is_current": False, "reason": NO_GA100}
@@ -5741,14 +5754,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(code, json.dumps(payload, default=str),
                            "application/json")
             elif path == "/api/dumps":
-                self._send(200, json.dumps(dumps_list(), default=str),
+                self._send(200, json.dumps(dumps_list(qs.get("bdf")), default=str),
                            "application/json")
             elif path == "/api/dumps/get":
                 code, payload = dumps_get(qs.get("dir"))
                 self._send(code, json.dumps(payload, default=str),
                            "application/json")
             elif path == "/api/stock":
-                self._send(200, json.dumps(stock_api(), default=str),
+                self._send(200, json.dumps(stock_api(qs.get("bdf")), default=str),
                            "application/json")
             elif path == "/api/glitch/status":
                 self._send(200, json.dumps(glitch_status(), default=str),
