@@ -2871,12 +2871,18 @@ LIVEBOOT = r"""
     }
     window.__perDieTargets = pd;
     window.__perDieCarried = pdCarried;
-    if (((gpcDis & 0xFF) !== (gpcDef & 0xFF)) && (gpcDef & 0xFF) !== 0 || (gpcDis & 0xFF) !== (gpcDef & 0xFF)) {
+    // BUGFIX (card sn-1322821044540 audit): the word IS pd[8] — the same
+    // catalog-derived per-die target the plane gate and advanced unlocks use.
+    // The old hand-encode (gpcDef<<3 | curWord[8]&7) carried the FBPA 21-23
+    // tail from the CURRENT word instead of this card's FBPA defect readout,
+    // and proposed nothing when GPC bits matched but the tail differed.
+    if (pd[8] !== encFF(1, 8, curWord[8] ?? 0)) {
       const bits = [];
       for (let i = 0; i < 8; i++) if (((gpcDis & ~gpcDef) >> i) & 1) bits.push("GPC" + i);
-      out.push({ label: "GPC unlock", word: encFF(1, 8, ((gpcDef & 0xFF) << 3) | (curWord[8] ?? 0) & 0x0007),
+      out.push({ label: "GPC unlock", word: pd[8],
         effect: `GPC_DISABLE ${fmt(gpcDis & 0xFF)} → ${fmt(gpcDef & 0xFF)}` +
-          (bits.length ? ` — re-enables ${bits.join(", ")}` : " — masks already equal"),
+          (bits.length ? ` — re-enables ${bits.join(", ")}`
+                       : " — GPC masks already equal (word carries FBPA 21-23 tail from this card's defect readout)"),
         recs: gpcDef ? "re-enables every non-defective GPC" : "no defective GPCs — record would disable all (skip)" });
     }
     // TPC unlock — chain1 offs 11–15 carry OPT_TPC_GPC{g}_DISABLE at global
@@ -2919,25 +2925,38 @@ LIVEBOOT = r"""
               : " — PES bits carried (no PES defect readout in this dump)") : ""),
         recs: delta + (unknown.length ? ` (GPC${unknown.join(",GPC")} defect words unknown — carried)` : "") });
     }
-    if ((fbpDis & 0xFFF) !== (fbpDef & 0xFFF)) {
+    // BUGFIX (same audit): the word IS pd[19]. The old hand-encode
+    // (fbpDef<<3 | curWord[19]&7) dropped off19 data bit15 = ROP_L2 bit0 —
+    // on a die with ROP_L2 bit0 defective that word ENABLES dead silicon
+    // (the server plane gate refuses it, but the card displayed it clean).
+    if (pd[19] !== encFF(1, 19, curWord[19] ?? 0)) {
       const bits = [];
       for (let i = 0; i < 12; i++) if (((fbpDis & ~fbpDef) >> i) & 1) bits.push("FBP" + i);
       const gb = bits.length * 8;
-      out.push({ label: "FBP unlock", word: encFF(1, 19, ((fbpDef & 0xFFF) << 3) | ((curWord[19] ?? 0) & 0x0007)),
+      out.push({ label: "FBP unlock", word: pd[19],
         effect: `FBP_DISABLE ${fmt(fbpDis & 0xFFF)} → ${fmt(fbpDef & 0xFFF)}` +
-          (bits.length ? ` — re-enables ${bits.join(", ")} (+${gb} GB)` : " — masks already equal"),
+          (bits.length ? ` — re-enables ${bits.join(", ")} (+${gb} GB)`
+                       : " — FBP masks already equal (word carries ROP_L2 bit0 from this card's defect readout)"),
         recs: gb ? `+${gb} GB VRAM from healthy-but-floorswept stacks` : "no healthy FBP held off — nothing to gain" });
     }
-    if ((fbpaDisEff & 0xFFFFFF) !== (fbpaDef & 0xFFFFFF)) {
-      const w = ((fbpaDef & 0xFFFFFF) << 3) >>> 0;
-      const lo = (w & 0xFFFF) | ((curWord[5] ?? 0) & 0x0007), hi = (w >>> 16) & 0xFFFF;
-      const bits = [];
-      for (let i = 0; i < 24; i++) if (((fbpaDisEff & ~fbpaDef) >> i) & 1) bits.push("FBPA" + i);
-      out.push({ label: "FBPA unlock (2 words)", pair: true,
-        words: [encFF(1, 5, lo), encFF(1, 6, hi)],
-        effect: `FBPA_DISABLE ${fmt(fbpaDisEff & 0xFFFFFF)} → ${fmt(fbpaDef & 0xFFFFFF)}` +
-          (bits.length ? ` — re-enables channels ${bits.join(", ")} (belong to the FBP unlock — burn together)` : " — masks already equal"),
-        recs: "24-bit split field: off5 = low word, off6 = high word" });
+    // BUGFIX (same audit): FBPA (global 107-130) lives at off6 data 11-15
+    // (FBPA 0-4, sharing the word with FBIO 13-23), off7 data 0-15
+    // (FBPA 5-20) and off8 data 0-2 (FBPA 21-23, carried by the GPC word).
+    // The old branch hand-encoded off5/off6 with defect<<3 — off5/6 is the
+    // FBIO plane; that pair left defective FBPA bits enabled and wrote
+    // FBPA values into FBIO positions. Words are now pd[6]/pd[7], proposed
+    // independently when they differ from last-wins.
+    {
+      const fbWords = [6, 7].filter(b => pd[b] !== encFF(1, b, curWord[b] ?? 0));
+      if (fbWords.length) {
+        const bits = [];
+        for (let i = 0; i < 24; i++) if (((fbpaDisEff & ~fbpaDef) >> i) & 1) bits.push("FBPA" + i);
+        out.push({ label: `FBPA unlock (${fbWords.length} word${fbWords.length > 1 ? "s" : ""})`,
+          pair: fbWords.length > 1, words: fbWords.map(b => pd[b]),
+          effect: `FBPA_DISABLE ${fmt(fbpaDisEff & 0xFFFFFF)} → ${fmt(fbpaDef & 0xFFFFFF)}` +
+            (bits.length ? ` — re-enables channels ${bits.join(", ")} (belong to the FBP unlock — burn together)` : " — masks already equal"),
+          recs: "24-bit split field: off6 = FBPA 0-4 (+FBIO 13-23), off7 = FBPA 5-20; FBPA 21-23 tail rides the GPC word (off8)" });
+      }
     }
     // task 39/41: per-card target words for every compute-unlock offset are
     // in pd (built above, before the proposals) — advanced unlocks derive
