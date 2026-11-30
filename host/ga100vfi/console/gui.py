@@ -2044,7 +2044,17 @@ LIVEBOOT = r"""
         (g.bdf === j.default ? " (default)" : "") +
         (g.error ? " · " + esc(g.error.slice(0, 40)) : "") + `</option>`).join("");
       const saved = selBdf();
-      sel.value = (saved && gpus.some(g => g.bdf === saved)) ? saved : (j.default || "");
+      const eff = (saved && gpus.some(g => g.bdf === saved))
+                  ? saved : (j.default || "");
+      sel.value = eff;
+      // a saved target that no longer exists (card moved slots, host
+      // swapped) must not keep every /api/live poll on a ghost — the
+      // whole console follows the detected default instead (owner:
+      // "41:00.0 is not a GA100" banner while the picker showed 81:00.0)
+      if (saved && eff !== saved) {
+        if (eff) localStorage.setItem("ga100.bdf", eff);
+        else localStorage.removeItem("ga100.bdf");
+      }
       followNote("live-follow", j.default_note);
       sel.onchange = () => {
         if (sel.value) localStorage.setItem("ga100.bdf", sel.value);
