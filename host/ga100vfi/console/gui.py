@@ -4677,14 +4677,21 @@ LIVEBOOT = r"""
   }
   $("scope-start").onclick = async () => {
     liveBuf = []; liveSeq = 0;
-    const j = await jpost("/api/adc/stream_start", {hz: +$("scope-hz").value});
-    if (j.error) { alert(j.error); return; }
-    if (!liveTimer) liveTimer = setInterval(livePoll, 400);
-    livePoll();
+    // try/catch: a rejected fetch must not strand an unhandled rejection
+    // with the buttons in a half-updated state.
+    try {
+      const j = await jpost("/api/adc/stream_start", {hz: +$("scope-hz").value});
+      if (j.error) { alert(j.error); return; }
+      if (!liveTimer) liveTimer = setInterval(livePoll, 400);
+      livePoll();
+    } catch (e) { alert("stream start failed: " + String(e)); }
   };
   $("scope-stop").onclick = async () => {
-    await jpost("/api/adc/stream_stop", {});
+    // ALWAYS clear the poll timer, even if the stop POST fails — otherwise
+    // the 400 ms interval hammers the console forever with the stop button
+    // disabled (server-side stream already dead).
     if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+    try { await jpost("/api/adc/stream_stop", {}); } catch (e) {}
     $("scope-state").textContent = "idle";
     $("scope-start").disabled = false;
     $("scope-stop").disabled = true;
