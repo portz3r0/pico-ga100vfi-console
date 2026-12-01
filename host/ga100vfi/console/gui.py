@@ -3359,6 +3359,11 @@ LIVEBOOT = r"""
       return 0;
     });
   }
+  // A queue restored from localStorage may predate this normalizer (saved
+  // by an older console, or by a tab that crashed mid-edit) — normalize it
+  // ONCE at startup so the first Check queue payload is already in server
+  // burn order. Stable sort: a queue that is already ordered is untouched.
+  normalizeQueue();
   // ---- task 30: Advanced unlocks (tested permanent unlocks) ----
   // Optional permanent unlocks carrying a TESTED badge (scope external or
   // internal). FF-record steps
