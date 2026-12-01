@@ -425,10 +425,7 @@ are choosing to modify your own hardware.
 ## Support
 
 This repository is a fork — the glitch toolchain and firmware are the original
-work of [dalzyu](https://github.com/dalzyu). If this project helped you,
-consider donating to the original developer:
-
-<https://buymeacoffee.com/dalzy>
+work of [dalzyu](https://github.com/dalzyu).
 
 The Fuse Console, its GUI and the unlock work in this fork are maintained by
 [Razk](https://github.com/portz3r0) — if the console made your surgery easier,
