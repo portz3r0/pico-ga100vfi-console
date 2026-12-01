@@ -2720,6 +2720,23 @@ LIVEBOOT = r"""
   let burnResults = null;         // row -> result from stats.burned (null = no burn campaign seen)
   let burnPending = false;        // burn campaign running: queued rows without a result show pending
   let burnResultsSig = "";
+  // burn history: (row,word)/word Sets from /api/burn/history (the fsync'd
+  // journal). The queue's prune source of record across page reloads and
+  // server restarts — a verified burn is permanent, the campaign state is not.
+  let histWords = new Set(), histRows = new Set(), histTimer = 0;
+  async function loadBurnHist() {
+    try {
+      const h = await jget("/api/burn/history");
+      const mine = (D && D.serial) || null;
+      histWords = new Set(); histRows = new Set();
+      (h.events || []).forEach(e => {
+        if (e.serial && mine && e.serial !== mine) return;  // other card, same slot
+        histWords.add(e.word >>> 0);
+        histRows.add(e.row + ":" + (e.word >>> 0));
+      });
+      pruneBurnedQueue({running: campaignRunning});
+    } catch (e) {}
+  }
   let queueVerdicts = {};         // "row:value" -> Check-queue preview verdict (UX66 F5-lite)
   let checkFp = null;             // preview gate: fingerprint of the LAST
                                   // queue that PASSED /api/burn/check_queue;
@@ -3498,24 +3515,50 @@ LIVEBOOT = r"""
   // value field). Aborted/failed records STAY: fail-stop means the queue
   // is invalid and the operator must see exactly what was attempted.
   function pruneBurnedQueue(j) {
-    if (!burnResults || !burnQueue.length) return;
+    if (!burnQueue.length) return;
     const ok = r => r === "VERIFY OK" || r === "ALREADY BURNED";
     const okAt = (row, word) => {
-      const b = burnResults[row];
+      const b = burnResults && burnResults[row];
       return !!b && ok(b.result) &&
         (b.value === undefined || (b.value >>> 0) === (word >>> 0));
     };
     const asg = assignRows(burnQueue);
     if (!asg) return;
+    // present: the word already sits in the live dump — burned by this or
+    // any earlier campaign. This is the reload/reboot backstop: a server
+    // restart wipes stats.burned, so result-binding alone would strand
+    // finished records forever (owner rule: a finished burn leaves the
+    // queue EMPTY).
+    const present = (q, a) => {
+      if (q.kind && q.kind !== "ff") {
+        const row = a && a.row !== undefined ? a.row : q.row;
+        return ((D.rows || {})[String(row)] >>> 0) === (q.word >>> 0);
+      }
+      const st = lastWinsStatus(q.word);
+      return !!(st && st.state === "present");
+    };
     const drop = [];
+    const inHist = (q, a) => {
+      if (q.kind && q.kind !== "ff") {
+        const row = a && a.row !== undefined ? a.row : q.row;
+        return histRows.has(row + ":" + (q.word >>> 0));
+      }
+      // FF words are block-scoped: the same word verified on ANY row has
+      // the same last-wins effect — it needs no second burn.
+      return histWords.has(q.word >>> 0);
+    };
     burnQueue.forEach((q, i) => {
       const a = asg.rows[i];
-      if (!a || !okAt(a.row, q.word)) return;
-      if (a.mirror && !okAt(a.row + 1, q.word)) return;
-      if (j.running) { drop.push(i); return; }   // live: readback already verified
-      if (q.kind && q.kind !== "ff") { drop.push(i); return; }
-      const st = lastWinsStatus(q.word);   // legacy path: confirm via dump
-      if (st && st.state === "present") drop.push(i);
+      if (j.running) {
+        // live: the server's VERIFY OK readback is the verification
+        if (a && okAt(a.row, q.word) && (!a.mirror || okAt(a.row + 1, q.word)))
+          drop.push(i);
+        return;
+      }
+      if (a && okAt(a.row, q.word) && (!a.mirror || okAt(a.row + 1, q.word)))
+        { drop.push(i); return; }
+      if (inHist(q, a)) { drop.push(i); return; }   // journal-verified burn
+      if (present(q, a)) drop.push(i);              // burned outside this console
     });
     if (!drop.length) return;
     for (let i = drop.length - 1; i >= 0; i--) burnQueue.splice(drop[i], 1);
@@ -4364,8 +4407,11 @@ LIVEBOOT = r"""
       // owner rule (2026-12-01): records leave the queue LIVE — the moment
       // the server reports VERIFY OK for that record's exact (row, value).
       // VERIFY OK is a post-write readback, so no dump confirmation wait.
-      pruneBurnedQueue(j);
     }
+    // pruned on EVERY poll, not only burn-mode ones: the idle present-pass
+    // also clears records whose word already sits in the dump, so a reload
+    // or server reboot mid-queue can never strand finished burns.
+    pruneBurnedQueue(j);
     $("gc-stop").disabled = !j.running;
     $("gc-start").disabled = !!j.running || !portOk || goldilocksNow;
     $("gc-start").title = goldilocksNow && !j.running
@@ -4423,7 +4469,17 @@ LIVEBOOT = r"""
       ($("gc-log").textContent + "\nERROR: " + j.error).trim();
   }
   async function pollGlitch() {
-    try { setCampaignUI(await jget("/api/glitch/status")); } catch (e) {}
+    try {
+      const j = await jget("/api/glitch/status");
+      const wasRunning = campaignRunning;
+      setCampaignUI(j);
+      // refresh the burn history when a campaign just finished, and
+      // periodically while a non-empty queue idles (catches burns made
+      // from another tab/session)
+      if (wasRunning && !j.running) loadBurnHist();
+      else if (!j.running && burnQueue.length && ++histTimer % 15 === 0)
+        loadBurnHist();
+    } catch (e) {}
   }
   // task 51: Lab in-window single-pulse preset — fills the campaign inputs
   // ONLY (never starts a campaign). t_dip +50 us goes to the t_dip field
@@ -4541,6 +4597,7 @@ LIVEBOOT = r"""
   };
   setInterval(pollGlitch, 1000);
   pollGlitch();
+  loadBurnHist();   // journal-verified burns prune the restored queue on boot
 
   // ---------- VBIOS flash card (task 70) ----------
   // Post-DEVID flash phase beside the burn queue. nvflash requires the

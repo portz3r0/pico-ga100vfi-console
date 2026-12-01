@@ -36,6 +36,9 @@ Endpoints:
                            mock): before/delta/after, FF decode, last-wins
                            collision scan, partial-landing hazards
   GET  /api/burn/last      last stored preview + burn report (state dir)
+  GET  /api/burn/history   verified burns from the fsync'd journal —
+                           {events:[{row,word,ts,serial}]}, the queue's
+                           prune source of record across reloads/reboots
   POST /api/burn           {row, value, old, mirror, confirm, token, ack_uncertain}
   POST /api/arm            {phrase: "BURN", bdf?} -> 120s arm token; gated on the target GPU's Goldilocks state (4-check pure-read) — not Goldilocks -> error naming the failing checks, no token
   POST /api/burn/queue_start {records[], <same params as /api/glitch/start>} — ONE request: runs the arm gate (Goldilocks + identity vs newest dump), mints the token, then starts the burn-mode campaign with those records + token. Refuses an empty queue. Returns {started, records, token_ttl, token} or a precise error — the arm->start TTL race cannot happen here.
@@ -1187,7 +1190,7 @@ def burn_execute(rd, wr, row, value, old, bdf, journal=None,
             rep["result"] = "ALREADY BURNED"
             if journal:
                 journal_append(journal, "verified", bdf=bdf, row=row,
-                               word=value)
+                               word=value, serial=card_serial(bdf)[0])
             return rep
         if cur != old:
             rep["result"] = (f"ABORT — row {row} reads 0x{cur:08X}, "
@@ -1256,7 +1259,7 @@ def burn_execute(rd, wr, row, value, old, bdf, journal=None,
                 return rep
             if journal:
                 journal_append(journal, "verified", bdf=bdf, row=row,
-                               word=want)
+                               word=want, serial=card_serial(bdf)[0])
             expected = want
         rep["result"] = "VERIFY OK"
         # predicted-vs-actual: re-read the burned row and re-run the
@@ -2713,6 +2716,34 @@ def validate_burn_queue(bdf, records):
 CHECK_FRESH_S = 300
 LAST_CHECK: dict = {"fingerprint": None, "ok": False, "bdf": None, "t": 0.0}
 _last_check_lock = threading.Lock()
+
+
+def burn_history_api(bdf=None):
+    """GET /api/burn/history — fsync'd verified burns from the journal.
+    The queue's prune source of record: a (row, word) that appears here
+    was read-back verified, so it can leave the queue even after a page
+    reload or server restart wiped the live campaign state. Events older
+    than the serial field carry serial=None and match any card on the
+    same bdf (the client's present-pass backstop covers card swaps)."""
+    out = []
+    try:
+        with open(_journal_path()) as f:
+            for line in f:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if ev.get("event") != "verified":
+                    continue
+                if bdf and ev.get("bdf") and ev["bdf"] != bdf:
+                    continue
+                if ev.get("word") is None or ev.get("row") is None:
+                    continue
+                out.append({"row": ev["row"], "word": ev["word"],
+                            "ts": ev.get("ts"), "serial": ev.get("serial")})
+    except OSError:
+        return {"events": []}
+    return {"events": out[-3000:]}
 
 
 def queue_fingerprint(bdf, records):
@@ -5795,6 +5826,10 @@ class Handler(BaseHTTPRequestHandler):
                     {"preview": _load_state("last-preview.json"),
                      "burn": _load_state("last-burn.json")},
                     default=str), "application/json")
+            elif path == "/api/burn/history":
+                self._send(200, json.dumps(
+                    burn_history_api(qs.get("bdf")), default=str),
+                    "application/json")
             elif path == "/api/system/reboot/status":
                 self._send(200, json.dumps(cold_reboot_status_api(),
                                            default=str), "application/json")
