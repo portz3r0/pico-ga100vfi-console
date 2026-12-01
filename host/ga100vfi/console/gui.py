@@ -4763,26 +4763,35 @@ LIVEBOOT = r"""
     if (!recs) return;
     const btn = $("bq-check");
     btn.disabled = true;
-    const j = await jpost("/api/burn/check_queue",
-                          {records: recs, bdf: targetBdf});
-    if (j.error) {
+    // try/finally: a rejected fetch (server down / non-JSON 500) must not
+    // leave the button permanently disabled — the wedge was unrecoverable
+    // without a page reload.
+    try {
+      const j = await jpost("/api/burn/check_queue",
+                            {records: recs, bdf: targetBdf});
+      if (j.error) {
+        checkFp = null;
+        for (const r of recs)
+          queueVerdicts[r.row + ":" + r.value] = "error: " + j.error;
+        note("check queue: " + j.error, "bad");
+      } else {
+        checkFp = j.fingerprint;
+        for (const r of j.rows)
+          queueVerdicts[r.row + ":" + r.target] =
+            (r.already ? "already burned — no-op" : "OK") +
+            " · " + r.kind + " · delta 0x" + (r.delta >>> 0).toString(16);
+        note(`check queue PASSED — ${j.count} record(s). Arm & burn is ` +
+             `unlocked for THIS exact queue for ${j.fresh_s / 60} min; any ` +
+             `queue change requires a re-check`, "okl");
+      }
+      renderQueue();
+    } catch (e) {
       checkFp = null;
-      for (const r of recs)
-        queueVerdicts[r.row + ":" + r.value] = "error: " + j.error;
-      note("check queue: " + j.error, "bad");
-    } else {
-      checkFp = j.fingerprint;
-      for (const r of j.rows)
-        queueVerdicts[r.row + ":" + r.target] =
-          (r.already ? "already burned — no-op" : "OK") +
-          " · " + r.kind + " · delta 0x" + (r.delta >>> 0).toString(16);
-      note(`check queue PASSED — ${j.count} record(s). Arm & burn is ` +
-           `unlocked for THIS exact queue for ${j.fresh_s / 60} min; any ` +
-           `queue change requires a re-check`, "okl");
+      note("check queue: " + String(e), "bad");
+    } finally {
+      btn.disabled = false;
+      updateQueueCard();   // owner: re-evaluate Arm & burn after green verdicts
     }
-    renderQueue();
-    btn.disabled = false;
-    updateQueueCard();   // owner: re-evaluate Arm & burn after green verdicts
   };
   $("gc-stop").onclick = () => jpost("/api/glitch/stop", {});  // stop reverts the VRM; the fuse-block latch is NOT cleared — the window pill shows the live truth
   $("gc-revert").onclick = async () => {
