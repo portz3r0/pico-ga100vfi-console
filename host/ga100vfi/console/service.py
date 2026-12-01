@@ -3006,7 +3006,12 @@ def _burn_records_in_window(bar, records, bdf, params, stats):
             kind=rec.get("kind", "ff"))
         res = rrep.get("result")
         glog(f"    row {rec['row']}: {res}")
-        stats["burned"].append({"row": rec["row"], "result": res})
+        # value rides along so the UI can bind a result to the EXACT
+        # queued word — a re-allocated row must never prune another
+        # record on a stale result (owner rule 2026-12-01: records leave
+        # the queue live, on VERIFY OK, not only after the campaign).
+        stats["burned"].append({"row": rec["row"], "result": res,
+                                "value": rec["value"]})
         results.append(res)
         if res in ("VERIFY OK", "ALREADY BURNED"):
             burned_ok.append((rec["row"], rec["value"]))

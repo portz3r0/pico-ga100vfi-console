@@ -3479,7 +3479,7 @@ LIVEBOOT = r"""
     if (!burnResults || a === null) return null;
     const r = burnResults[a.row] !== undefined ? burnResults[a.row]
               : (a.mirror ? burnResults[a.row + 1] : undefined);
-    if (r !== undefined && r !== null) return r;
+    if (r !== undefined && r !== null) return r.result;
     return burnPending ? "pending" : null;
   }
   function burnResultTag(res) {
@@ -3488,25 +3488,33 @@ LIVEBOOT = r"""
     if (res === "ALREADY BURNED") return `<span class="tag prop-tag">ALREADY BURNED</span>`;
     return `<b class="bad">${esc(String(res))}</b>`;   // ABORT … / VERIFY FAIL / …
   }
-  // Owner rule (2026-11-30): a finished burn campaign EMPTIES what it
-  // burned — every queue record the server reported VERIFY OK or ALREADY
-  // BURNED leaves the queue once the live dump confirms the word is
-  // present (the presence check guards a NEW entry landing on a row that
-  // carries a stale result from an older campaign — it must not vanish
-  // unburned). Aborted/failed records STAY: fail-stop means the queue is
-  // invalid and the operator must see exactly what was attempted.
+  // Owner rule (2026-12-01, supersedes 2026-11-30): a record leaves the
+  // queue the moment the server reports VERIFY OK / ALREADY BURNED for its
+  // EXACT (row, value) — live, while the campaign still runs. VERIFY OK is
+  // the post-write readback verification, so it needs no dump re-confirm;
+  // the value binding means a re-allocated row can never prune a record
+  // on another word's stale result. After the campaign the old dump-
+  // presence pass still runs for results written by older servers (no
+  // value field). Aborted/failed records STAY: fail-stop means the queue
+  // is invalid and the operator must see exactly what was attempted.
   function pruneBurnedQueue(j) {
-    if (!burnResults || j.running || !burnQueue.length) return;
+    if (!burnResults || !burnQueue.length) return;
     const ok = r => r === "VERIFY OK" || r === "ALREADY BURNED";
+    const okAt = (row, word) => {
+      const b = burnResults[row];
+      return !!b && ok(b.result) &&
+        (b.value === undefined || (b.value >>> 0) === (word >>> 0));
+    };
     const asg = assignRows(burnQueue);
     if (!asg) return;
     const drop = [];
     burnQueue.forEach((q, i) => {
       const a = asg.rows[i];
-      if (!a || !ok(burnResults[a.row])) return;
-      if (a.mirror && !ok(burnResults[a.row + 1])) return;
+      if (!a || !okAt(a.row, q.word)) return;
+      if (a.mirror && !okAt(a.row + 1, q.word)) return;
+      if (j.running) { drop.push(i); return; }   // live: readback already verified
       if (q.kind && q.kind !== "ff") { drop.push(i); return; }
-      const st = lastWinsStatus(q.word);   // FF: only drop once the dump shows it
+      const st = lastWinsStatus(q.word);   // legacy path: confirm via dump
       if (st && st.state === "present") drop.push(i);
     });
     if (!drop.length) return;
@@ -4349,12 +4357,13 @@ LIVEBOOT = r"""
       if (sig !== burnResultsSig) {
         burnResultsSig = sig;
         burnResults = {};
-        ((j.stats || {}).burned || []).forEach(b => { burnResults[b.row] = b.result; });
+        ((j.stats || {}).burned || []).forEach(b => { burnResults[b.row] = b; });
         burnPending = !!j.running;
         renderQueue();
       }
-      // owner rule: once the campaign is over, burned records leave the
-      // queue (re-evaluated every poll until the live dump confirms them)
+      // owner rule (2026-12-01): records leave the queue LIVE — the moment
+      // the server reports VERIFY OK for that record's exact (row, value).
+      // VERIFY OK is a post-write readback, so no dump confirmation wait.
       pruneBurnedQueue(j);
     }
     $("gc-stop").disabled = !j.running;
