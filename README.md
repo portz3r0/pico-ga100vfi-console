@@ -72,6 +72,20 @@ are scrubbed at the network layer before render.*
   (v_dip/delay/pw),
   and can burn the checked payload in-process on the first Goldilocks
 - Campaigns refuse to start while a driver is bound to the card
+- **Rail scope + live oscilloscope** on the Glitch & Burn tab: per-shot NVVDD
+  waveform, per-shot outcome strip and an idle-rail sparkline — the waveform
+  cards hide cleanly on stock pico firmware without the debug ADC (the outcome
+  strip works with any firmware); a scrolling live rail trace streams from the
+  pico (`S <hz>`, 100–2000 S/s) and during campaigns the same canvas is fed
+  by the per-shot 240 ns traces with real timestamps — enabling the live scope
+  auto-enables per-shot trace capture
+- Burn queue self-sorts to the server burn order (PLM first, FF ascending,
+  IFF last) on load and on every add; a record leaves the queue only on a
+  `VERIFY OK`/`ALREADY BURNED` readback bound to its exact (row, value) and
+  the card's own serial (journal events without a serial never prune);
+  **Check queue** runs one read-only server-side audit of the whole queue and
+  persists the full audited payload to `last-check.json`; **⤓ Queue the full
+  plan** reports the queued / already-queued / unselected breakdown
 - Driver bound? The paused live view still offers a manual **Capture fuse
   dump (driver bound)**: a read-only preflight (PLM open, loader idle,
   controller idle, canonical read state) gates a consented 512-row
@@ -310,36 +324,56 @@ on every shot, `56.9 s` total):
 
 ## Repository layout
 
+Regenerated from git ls-files (top two levels; deeper entries annotated):
+
 ```
+.github/
+  FUNDING.yml      funding platforms (buy_me_a_coffee)
 AGENTS.md          rules for coding agents (hardware safety, coding, provenance, verification)
+LICENSE            MIT license
+README.md          this file
+docs/
+  ADAPTIVE.md      `campaign --adaptive`: 3D CRC-guided search, flags, hardware and sim results
+  BUILD.md         prerequisites, per-family build, flashing, verification
+  CONSOLE.md       the Fuse Console: UI, end-to-end unlock workflow, API, burn safety model, systemd unit
+  PROTOCOL.md      serial command set and firmware safety invariants
+  USER-GUIDE.md    plain-language operating manual (safeguards, success reading, recovery, glossary)
+  images/          wiring diagrams, tap-point photos and console screenshots (17 files)
 firmware/
   board.h          pin map (single source of truth)
   pwmvid.c         main firmware: timed voltage stage + reset pulse
   detect.c         standalone I2C probe (plain Pico 2)
   CMakeLists.txt   builds pwmvid + detect; defaults to BOARD_RP2350B
 host/
-  pyproject.toml   packaging (`pip install -e host/`)
-  ga100vfi/
-    bar0.py        BAR0 mapping, post-reset sysfs restore, and register access
-    classify.py    the five Goldilocks per-attempt checks
-    glitch.py      serial client and attempt issuance
-    adaptive.py    `campaign --adaptive` 3D (v_dip, delay, pw) CRC-guided planner
-    sim.py         simulated cards for tuning the planner (`python -m ga100vfi.sim`)
-    telemetry.py   per-run JSONL telemetry writer and opt-in anonymized upload
-    cli.py         `ga100vfi` CLI (`campaign`, `attempt`, `classify`, `baseline`, `revert`, `share`)
-    fusedump.py    full read-only fuse dump (rows 0–487 via CMD_READ) + TPC/SM interpretation
-    guarded.py     driver-bound guarded fuse capture (preflight + write allowlist)
-    version.py     self-describing provenance (VERSION, git sha, fingerprint)
-    console/       web console: `python -m ga100vfi.console`
-      service.py   HTTP service + glitch/burn/driver/gpu endpoints
-      gui.py       the tabbed dark GUI (static + live HTML generator)
-docs/
-  ADAPTIVE.md      `campaign --adaptive`: 3D CRC-guided search, flags, hardware and sim results
-  BUILD.md         prerequisites, per-family build, flashing, verification
-  PROTOCOL.md      serial command set and firmware safety invariants
-  CONSOLE.md       the Fuse Console: UI, end-to-end unlock workflow, API, burn safety model, systemd unit
-  USER-GUIDE.md    plain-language operating manual (safeguards, success reading, recovery, glossary)
-  images/          wiring diagram and tap-point photos
+  pyproject.toml   packaging (`pip install -e host/`; scripts `ga100vfi`, `ga100vfi-console`)
+  uv.lock          locked host dependencies
+  bin/             vendored `nvflash` binary (VBIOS/InfoROM flash paths)
+  ga100vfi/        the Python package (below)
+  tests/           pytest suite (28 test_*.py: burn window, queue start, two-step burn,
+                   dedupe, die gate, flash, inforom, preview, rebrand, update, verify…)
+tools/             29 one-shot bench scripts (burn helpers, FF/IFF decoders, probes)
+```
+
+`host/ga100vfi/`:
+
+```
+  __main__.py      `python3 -m ga100vfi` entry
+  cli.py           `ga100vfi` CLI (`campaign`, `attempt`, `classify`, `baseline`, `revert`, `share`)
+  bar0.py          BAR0 mapping, post-reset sysfs restore, and register access
+  classify.py      the five Goldilocks per-attempt checks
+  glitch.py        serial client and attempt issuance
+  adaptive.py      `campaign --adaptive` 3D (v_dip, delay, pw) CRC-guided planner
+  sim.py           simulated cards for tuning the planner (`python -m ga100vfi.sim`)
+  telemetry.py     per-run JSONL telemetry writer and opt-in anonymized upload
+  fusedump.py      full read-only fuse dump (rows 0–487 via CMD_READ) + TPC/SM interpretation
+  guarded.py       driver-bound guarded fuse capture (preflight + write allowlist)
+  advanced_unlocks.py  tested permanent-unlock recipes (single source for the UI card)
+  version.py       self-describing provenance (VERSION, git sha, fingerprint)
+  console/         web console: `python3 -m ga100vfi.console`
+    __main__.py    module entry
+    service.py     HTTP service + glitch/burn/driver/gpu/adc endpoints
+    gui.py         the tabbed dark GUI (static + live HTML generator)
+    ga100_ff.py    FF-record decode tables
 ```
 
 ## Safety
@@ -391,13 +425,7 @@ are choosing to modify your own hardware.
 ## Support
 
 This repository is a fork — the glitch toolchain and firmware are the original
-work of [dalzyu](https://github.com/dalzyu). If this project helped you,
-consider donating to the original developer:
-
-<https://buymeacoffee.com/dalzy>
-
-The Fuse Console, its GUI and the unlock work in this fork are maintained by
-[operator](https://github.com/portz3r0) — if the console made your surgery easier,
-you can buy me a coffee:
-
-<https://buymeacoffee.com/operator>
+work of [dalzyu](https://github.com/dalzyu); the Fuse Console, its GUI and the
+unlock work in this fork are maintained by
+[operator](https://github.com/portz3r0) — if the console made your surgery
+easier, you can buy me a coffee: <https://buymeacoffee.com/operator>.

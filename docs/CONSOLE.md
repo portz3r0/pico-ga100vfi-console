@@ -60,7 +60,7 @@ Useful flags:
 | `--poll` | `1.0` | server-side probe interval (seconds) |
 | `--rows` | `0-487` | row range for full dumps |
 | `--ff-buffer` / `--ff-tail-reserve` / `--ff-sm-reserve` | 4 / 12 / 16 | burn placement policy zones |
-| `--rom-dir` | `/home/administrator/nvidia` | default directory for the VBIOS flash ROM picker |
+| `--rom-dir` | bench-local | default directory for the VBIOS flash ROM picker; when the configured directory does not exist the console falls back to the `nvidia` directory in the home of the user who owns the console code tree |
 | `--nvflash-path` | vendored `host/bin/nvflash` | nvflash binary override (else nvflash from PATH) |
 | `--mock` | — | serve a recorded `dump.json` instead of a real card (see Testing) |
 
@@ -463,9 +463,13 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   when the queue is empty, a campaign is running, no GPU is
   selected, or the burn window is not OPEN (poll-driven); after a
   queue_start the label counts the token down),
-  **Check queue** (loops the read-only `/api/burn/preview` per queued
-  record and stamps `preview: <verdict>` on each row, bound to the exact
-  row+word), and the authoritative **burn window pill** (live register
+  **Check queue** (ONE read-only `POST /api/burn/check_queue` call audits
+  the whole queue — burn order, per-kind placement policy, RCHK
+  repair-array gate, live per-row values, unburnable deltas, last-wins
+  collisions — stamps each row with its verdict, and a PASS unlocks
+  Arm & burn for this EXACT queue fingerprint for 5 minutes; any queue
+  edit re-locks it. The full audited payload persists to
+  `last-check.json` in the state dir), and the authoritative **burn window pill** (live register
   verdict — the campaign held-window chip
   shows this SAME state). All queued records burn together inside **one**
   Goldilocks window; rows are auto-assigned to free safe-zone rows at
@@ -489,6 +493,24 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   duplicate custom row before burning`), enforcing **one word, one row**
   (fuses OR; sharing a row corrupts both). Queue entries are optionally
   mirrored (mirror is opt-in, off by default); **clear queue** empties it.
+  The queue **self-sorts to the server burn order** — PLM direct rows
+  first, FF words ascending, IFF macros LAST (a stable sort keeps routing
+  and macro order intact inside each class) — on load (a queue restored
+  from localStorage is re-normalized before anything reads it) and on
+  every add, so re-queueing an FF word after the plan's IFF macros can
+  never lock the check. **Queue pruning is verification-bound**: a record
+  leaves the queue the moment the server reports `VERIFY OK` /
+  `ALREADY BURNED` for its EXACT (row, value) — live, while the campaign
+  still runs — and after a reload/restart via the journal-backed
+  `GET /api/burn/history`, whose events are matched only when positively
+  attributed to the card's own serial (events without a serial predate
+  serial tagging and NEVER prune; the dump-presence backstop still covers
+  genuine burns on the current card). Aborted/failed records stay put —
+  fail-stop keeps the invalid queue visible. **⤓ Queue the full plan**
+  (Master burn plan card) never skips silently: its note always reports
+  the full breakdown — `plan holds` N record(s): n queued now, a already
+  in queue, u unselected (unselected = default-off already-present
+  words; `select all` forces them on).
 - **VBIOS flash** (directly under the Burn queue card, task 70): the
   post-DEVID flash phase, living beside the fuse gates. Header row shows
   the **modules pill** (nvidia-module load state via `/api/vbios/list`) —
@@ -521,7 +543,9 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   default `adaptive 3D (v_dip · delay · pw)` with `adaptive v min mV` /
   `adaptive v max mV` bounds), the pico **port** dropdown with **⟳
   rescan**, a **Goldilocks window**
-  selector (`hold open — no revert (default)` or `auto-revert VRM`).
+  selector (`hold open — no revert (default)` or `auto-revert VRM`), and a
+  **rail trace per shot** checkbox (capture the NVVDD ADC waveform after
+  every shot — needs an ADC/DEBUG pico firmware; adds ~7 s per shot).
   The old **mode** selector (`classify only` / `burn payload on first
   Goldilocks`) is gone (task 68): the campaign card starts classify
   campaigns only — burning happens exclusively through the Burn queue
@@ -529,6 +553,30 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   Buttons: **▶ Start campaign**, **■ Stop**, **⟲ Revert VRM** (enabled
   only while a window is held). Stats chips: attempts / valid / lost /
   nack / poisoned / dsov=0 / goldilocks / burn aborts / image verify / held window.
+- **Rail scope + live oscilloscope** (card under the campaign card; hidden
+  until there is something to show): a **live scrolling oscilloscope** —
+  pick a rate (100 S/s – 5 kS/s picker; the bench pico firmware streams
+  100–2000 S/s) and a window (1–120 s) and press **▶ live scope**: the
+  service opens the pico and issues the `S <hz>` firmware command (a
+  bench-local extension of the DEBUG build), pumps the streamed 16-bit
+  samples into a 130 s ring, and the canvas scrolls with autoscale and
+  min/max labels (the page polls `/api/adc/stream` with a `since` cursor).
+  The stream
+  owns the shared pico serial: starting a campaign stops it automatically
+  (`campaign running — stop it first (shared serial)` if you try to start
+  it during a campaign), and while a campaign runs the SAME canvas is fed
+  by the per-shot 240 ns traces with real timestamps (status pill
+  `campaign: per-shot trace feed (pick 1 s window)`); enabling the live
+  scope auto-enables per-shot trace capture. Below it: the **per-shot NVVDD
+  waveform** of the latest shot (`/api/adc/trace`, downsampled to ≤800
+  mV points, note line names shot/outcome/v_dip/window length/sample
+  rate), a **per-shot outcome strip** (one coloured tick per shot:
+  cyan=goldilocks, red=over, blue=under, grey=lost — fed by
+  `stats.shots`, works with ANY firmware), and an **idle rail sparkline**
+  (live `nvvdd` polls every ~2 s while no campaign runs). The waveform and
+  sparkline cards hide cleanly on stock firmware without the ADC (the
+  firmware `v` banner must report `sample_ns=` or `nvvdd=`; the note then
+  says `no ADC in pico firmware — outcome strip only`).
 
 ### Drivers
 
@@ -773,7 +821,8 @@ row field shows the zone verdict for whatever row you type.
 | burn selection badges / pill | per-word checkboxes on all three burn lists; pill `N of M word(s) selected`; badges `ALREADY PRESENT (row N) — no burn needed` (green, word defaults UNticked) · `SUPERSEDED at row N — needs re-burn` (amber, stays ticked) · advanced items `ALREADY PRESENT — no burn needed` / `PARTIALLY PRESENT (k/n: …)`; queue tag `⚠ already present — likely no-op (row N)` (amber) — presence judged LAST-WINS, see *Per-burn selection* |
 | budget pill | safe zone rows, free count, last boot FF row |
 | Arm & burn queue button | `⚡ Arm & burn queue (N)` on the Burn queue card — the page's ONLY burn trigger (task 68; the old arm pill, Arm button and Burn-payload-row-ONLY button are gone). One click = `POST /api/burn/queue_start` (arm gate + burn campaign start in ONE request; after a queue_start the label also counts the token down: `· armed Ns`). Disabled with the one-line reason shown beside it: `queue empty — add records below` · `campaign already running` · `no GPU selected` · `burn window not OPEN (<state>) — glitch into the window first` (poll-driven) |
-| Check queue button | loops the read-only `/api/burn/preview` over every queued record and stamps each queue row with `preview: SAFE TO BURN` (green) / the other verdict (amber); the verdict binds to the exact (row, word) and disappears when the row is re-allocated |
+| Check queue button | ONE read-only `POST /api/burn/check_queue` audit of the whole queue (burn order, placement policy, RCHK gate, live row values, unburnable deltas, last-wins collisions); each queue row is stamped with its verdict (`OK` + kind + `delta 0x` + hex, `already burned — no-op`, or `error:` + the reason); a PASS unlocks Arm & burn for the EXACT queue fingerprint for 5 minutes, any queue edit re-locks it; the full audited payload persists to `last-check.json` |
+| rail scope card | hidden until shots exist or the firmware reports an ADC; live oscilloscope pill `idle` / `streaming` + the rate + `S/s` / `campaign: per-shot trace feed (pick 1 s window)`; on stock firmware the waveform + sparkline hide and the note says `no ADC in pico firmware — outcome strip only` |
 | queue Status column (burn results) | while/after a burn campaign the queue table shows the server's per-record outcome from `stats.burned`: `VERIFY OK` green · `ALREADY BURNED` amber · `ABORT …`/`VERIFY FAIL` red · `pending` dim (queued, not yet burned) — the table you queued from IS the results table |
 | campaign pill | `● running` · `goldilocks` · `stopped` / `exhausted` · `error` · `idle` |
 | stats chips | attempts / valid / lost / nack / poisoned / dsov=0 / goldilocks / burn aborts (not final — attempts keep firing) / image verify failed (window NOT held) / `campaign ended holding the window — burn window: <OPEN|FADING (…)|closed (…)>` (an event + the LIVE window state, not a stale HELD claim) |
@@ -1088,13 +1137,20 @@ unreadable the honest `BAR0 unreadable` error path is unchanged.
 | GET | `/api/gpus/all` | every GPU on the host (nvidia-smi + GA100 PCI scan), driver per BDF |
 | GET | `/api/ff/layout` | FF region occupancy + policy zones |
 | GET | `/api/rebrand/plan?sku=80\|40` | A100 rebrand DEVID A/B pair plan (task 69): exact words (80GB `0x416A0942`/`0x416A0982`, 40GB `0x20F10942`/`0x20F10982`) + the first legal FF rows from the live layout, each placement validated through `ff_policy` (DEVIDA first, DEVIDB on the next legal row after it); `error` when the sku is unknown or fewer than 2 legal rows exist. Plans queue entries only — burning still goes through the queue |
-| GET | `/api/glitch/status` | campaign stats + log tail |
-| POST | `/api/glitch/start` | start campaign (`bdf`, `mode: classify\|burn`, `adaptive`, `min_v`/`max_v`, records, `no_revert` — default **true**: a Goldilocks result holds the window open; `ack_uncertain`) |
+| GET | `/api/glitch/status` | campaign stats + log tail; also `adc` (firmware ADC capability: `present` / `sample_ns` / `nvvdd`, probed from the `v` banner) and `trace_seq` (per-shot trace counter feeding the rail scope); `stats.shots` carries the per-shot outcome list |
+| GET | `/api/adc` | idle capability probe: asks the pico firmware what it has (`v` banner → `sample_ns=` / `nvvdd=`); refuses to open the port while a campaign or stream owns it |
+| GET | `/api/adc/trace` | latest per-shot NVVDD trace: `meta` (`shot`, `outcome`, `v`, `sample_ns`, `step`, `t`) + downsampled ≤800 mV points (populated only with an ADC/DEBUG firmware and `trace` set) |
+| GET | `/api/adc/stream` | live oscilloscope ring poll (`since` cursor): returns `on`, `hz`, `seq`, `now` and `samples` (time/mV pairs; 130 s ring, thinned to ≤4000 points per response) |
+| POST | `/api/adc/stream_start` | start the live rail stream: opens the pico and sends the `S <hz>` firmware command (bench-local DEBUG-build extension), expects the `stream start` header, then pumps 16-bit LE samples into the ring; refuses while a campaign runs (`campaign running — stop it first (shared serial)`) |
+| POST | `/api/adc/stream_stop` | stop the stream (sends `s`, closes the port) |
+| POST | `/api/glitch/start` | start campaign (`bdf`, `mode: classify\|burn`, `adaptive`, `min_v`/`max_v`, records, `no_revert` — default **true**: a Goldilocks result holds the window open; `trace` — per-shot rail ADC capture for the rail scope (silently skipped when the firmware reports no ADC; the live oscilloscope sets it automatically); `ack_uncertain`) |
 | POST | `/api/glitch/stop` | stop campaign |
 | POST | `/api/revert` | manual VRM hand-back — closes a held window (refused while a campaign owns the pico) |
 | GET | `/api/burn/check?row=&value=&mirror=&bdf=` | dry burn check: window checks (`window_ok`/`guards`) + `arm_pending` (EFP/PROGRAM_DIS/SBFE/WDATA_SECURE/FUSEWDATA_PLM, `ok: null` — auto-armed at burn via SENSE_CTRL) + `policy` verdict + `pure_0to1` + `two_layout` (RIR-layout decode of the candidate word: `rir_enabled`/`rir_row`/`rir_bit`/`rir_targets_control_rows_0_7`/`rir_layout_warning` — WARNING only, never a gate; [The Lab / allspark, unverified on our silicon]) |
 | POST | `/api/burn/preview` | **read-only** burn preview (same body as `/api/burn` minus token/confirm; no window/arm needed, works in mock): `verdict` (`SAFE TO BURN`/`WILL BE INERT`/`IMPOSSIBLE`/`ALREADY BURNED`), `rows[]` (`before`/`delta`/`after` + FF decode before/after; FF records also `two_step`: `step_a_word`/`step_a_delta`/`step_b_delta` + inert-then-arm note), `collisions` (same-key records + LAST-WINS verdict), `hazards` (partial-landing subsets per burn row, mirror included, capped at 12 delta bits; effects relative to the burned row's effective winner; FF records also `two_step_note` stating step-A partials stay chain=0/inert), `predicted` effect line, `window_ok`/`arm_pending`/`journal_uncertain`, `two_layout` (RIR-layout decode + `rir_layout_warning` when the word read as an RIR record lands enabled in control rows 0–7 — warning only, never a gate; [The Lab / allspark, unverified on our silicon]); stored as `last-preview.json`; `VERIFY OK` burns add `after_state` (readback + post-burn collision rescan) |
 | GET | `/api/burn/last` | last stored preview + last burn report (`last-preview.json` / `last-burn.json` in the state dir) — the predicted-vs-actual store |
+| POST | `/api/burn/check_queue` | **read-only** whole-queue audit (the Check queue gate): batch placement policies + burn order + RCHK repair-array gate + live per-row values via `CMD_READ`; per row: `current`/`target`/`delta`, `impossible` (would clear bits), `already` (equals target), `collision` (same row claimed by two different values); a PASS binds the queue fingerprint for `fresh_s` (300 s) — `queue_start` refuses without it; the full audited payload (`target`, `fp`, `records`, `rows`) persists to `last-check.json` |
+| GET | `/api/burn/history` | journal-verified burns (`verified` events carrying `row`, `word`, `ts`, `serial`; optional `?bdf=` filter) — the queue's prune source of record across reloads/restarts; events without a serial match no card (never prune) |
 | POST | `/api/burn` | burn (needs `confirm: true` + arm token + open burn window; **identity gate re-checked at execution** — `identity gate: …` refuses before any write; window+arm checks land in `guards`; FF records burn **two-step** — inert chain=0 word verified, then chain bits (report `steps[]` lists each step's `word`/`delta`/`readback`); journal at `<state-dir>/burn_journal.jsonl`; unresolved journal → `journal_uncertain` + ABORT unless `ack_uncertain: true`; results: `VERIFY OK` / `ALREADY BURNED` / `VERIFY FAIL` (two-step: `step A … STOP, no arm step` leaves the record inert) / `ABORT …` / `IMAGE VERIFY FAILED` (mirror pair)) |
 | POST | `/api/arm` | `{phrase: "BURN", bdf?, dump?}` → 120 s token **gated on the target GPU's Goldilocks state** (body `bdf` else `effective_bdf`; same 4-check pure-read as `/api/gpus`) **and on the identity gate** (serial readable + live die-ID rows 8–15 match `dump` — a dumps-relative dir, else the newest same-serial dump; see "Dump identity"): not Goldilocks → error `GPU <bdf> is not Goldilocks — failing: <checks>`, no token; identity failure → error `identity gate: …`, no token; success adds `bdf` + `checks` dict + `die_id` verdict |
 | POST | `/api/burn/queue_start` | **atomic arm + burn-campaign start in ONE request** (the arm→start TTL race cannot lose the window): `{records[], <same glitch params as /api/glitch/start>, dump?}` — refuses an empty queue (`queue is empty — queue records first …`) before any gate; then calls `/api/arm`'s path (Goldilocks 4-check + identity gate, mints the token — errors propagate verbatim) and `glitch_start` in `mode: burn` with the fresh token (its record validation, placement policy and identity re-check unchanged). Returns `{started, records, token_ttl, token}` or the precise gate error. GUI: **⚡ Arm & burn queue (N)** |
@@ -1268,6 +1324,8 @@ mock server):
 
 | Symptom | Meaning / fix |
 |---|---|
+| Campaign log: `rail trace requested but firmware reports no ADC — skipped` | The flashed pico firmware has no debug ADC — the rail scope keeps the outcome strip only; flash the DEBUG build for waveforms. |
+| Live scope error: `campaign running — stop it first (shared serial)` | The streamer and campaigns share the pico serial; stop the campaign (the stream also stops automatically when a campaign starts). |
 | Page won't load right after boot | The service starts with the network; give it a few seconds. `systemctl status ga100-fuse-view` if it persists. |
 | Live pill: `driver '<driver>' bound — raw BAR0 live view disabled (Drivers tab -> Unload nvidia stack to resume)` | Working as designed — raw BAR0 reads can wedge GSP while the driver is bound. Drivers tab → **Unload nvidia stack**, or use the guarded capture. |
 | Live pill: `BAR0 unreadable — bus hung or PCIe link down (normal mid-glitch / after reset)` | Normal during a campaign — the PCIe link drops on every shot and comes back. |
