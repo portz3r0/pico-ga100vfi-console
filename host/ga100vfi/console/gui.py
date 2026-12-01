@@ -2557,9 +2557,29 @@ LIVEBOOT = r"""
         <button class="btn" id="gc-revert" disabled title="hand PMBus control back — closes a held window without a cold boot">⟲ Revert VRM</button>
         <span class="pill" id="gc-state">idle</span>
         <label class="note" style="margin-left:10px;user-select:none" title="keep pinned to the newest line; uncheck to read older lines freely"><input type="checkbox" id="gc-autoscroll" checked> autoscroll</label>
+        <label class="note" style="margin-left:10px;user-select:none" title="capture the NVVDD rail waveform after every shot (needs an ADC/DEBUG pico firmware; adds ~7 s per shot)"><input type="checkbox" id="gc-trace"> rail trace per shot</label>
       </div>
       <div class="chips" id="gc-chips"></div>
       <div class="logbox" id="gc-log">— campaign log —</div>
+    </div>
+    <div class="card" id="gc-scope-card" style="margin-top:12px;display:none">
+      <h3>Rail scope <span class="note" id="scope-note">…</span></h3>
+      <div class="frow" style="margin-bottom:6px">
+        <label class="note">rate</label>
+        <select id="scope-hz"><option value="100">100 S/s</option><option value="500">500 S/s</option><option value="1000" selected>1 kS/s</option><option value="5000">5 kS/s</option></select>
+        <label class="note" style="margin-left:8px">window</label>
+        <select id="scope-win"><option value="1">1 s</option><option value="5">5 s</option><option value="30" selected>30 s</option><option value="120">120 s</option></select>
+        <button class="btn go" id="scope-start" style="margin-left:8px">▶ live scope</button>
+        <button class="btn" id="scope-stop" disabled>■ stop</button>
+        <span class="pill" id="scope-state">idle</span>
+      </div>
+      <canvas id="scope-live" width="900" height="220" style="width:100%;background:#0b0f14;border:1px solid #333;border-radius:6px"></canvas>
+      <div class="note" style="margin:4px 0 6px">live NVVDD stream from the pico (stops automatically when a campaign starts)</div>
+      <canvas id="scope-wave" width="900" height="180" style="width:100%;background:#0b0f14;border:1px solid #333;border-radius:6px"></canvas>
+      <div class="note" style="margin:4px 0 2px">per-shot outcomes (cyan=goldilocks, red=over, blue=under, grey=lost)</div>
+      <canvas id="scope-shots" width="900" height="46" style="width:100%;background:#0b0f14;border:1px solid #333;border-radius:6px"></canvas>
+      <div class="note" style="margin:4px 0 2px">idle rail voltage (live poll when no campaign runs)</div>
+      <canvas id="scope-rail" width="900" height="50" style="width:100%;background:#0b0f14;border:1px solid #333;border-radius:6px"></canvas>
     </div>
     <div class="card" id="gb-queue" style="margin-top:12px">
       <h3>Burn queue — arm &amp; burn in one action <span class="note">(all queued records burn together in ONE Goldilocks window; <b>Arm &amp; burn queue</b> runs the arm gate and starts the burn campaign in ONE server call — no 120 s TTL race)</span></h3>
@@ -2730,7 +2750,11 @@ LIVEBOOT = r"""
       const mine = (D && D.serial) || null;
       histWords = new Set(); histRows = new Set();
       (h.events || []).forEach(e => {
-        if (e.serial && mine && e.serial !== mine) return;  // other card, same slot
+        // Only events positively attributed to THIS card may prune. A null
+        // serial predates serial tagging — provenance unknown, possibly a
+        // different card in the same slot; the dump-presence backstop in
+        // pruneBurnedQueue covers genuine burns on the current card anyway.
+        if (!e.serial || (mine && e.serial !== mine)) return;
         histWords.add(e.word >>> 0);
         histRows.add(e.row + ":" + (e.word >>> 0));
       });
@@ -3311,8 +3335,27 @@ LIVEBOOT = r"""
       return;
     }
     burnQueue.push({ word, src, customRow, mirror: !!mirror, kind: kind || "ff" });
+    normalizeQueue();
     checkFp = null;
     renderQueue();
+  }
+  function normalizeQueue() {
+    // server burn-order invariant: PLM direct first, FF ascending, IFF
+    // LAST (IFF_RECORD.start moves — every FF record must sit below it).
+    // Re-queueing an FF word after the plan's IFF macros (e.g. DEVID)
+    // must not lock the check; stable sort keeps routing order (6/7 →
+    // 48/49 → 2/3) and macro order intact inside each class.
+    const rank = q => q.kind === "direct" ? 0 : q.kind === "iff" ? 2 : 1;
+    const ffKey = q => { const w = q.word >>> 0; return [(w & 31), (w >>> 6) & 1023]; };
+    burnQueue.sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      if (ra === 1) {
+        const ka = ffKey(a), kb = ffKey(b);
+        return (ka[0] - kb[0]) || (ka[1] - kb[1]);
+      }
+      return 0;
+    });
   }
   // ---- task 30: Advanced unlocks (tested permanent unlocks) ----
   // Optional permanent unlocks carrying a TESTED badge (scope external or
@@ -3682,15 +3725,19 @@ LIVEBOOT = r"""
     const queued = new Set(burnQueue.map(q =>
       (q.customRow === undefined || q.customRow === null)
         ? "w" + (q.word >>> 0) : "r" + q.customRow + "w" + (q.word >>> 0)));
-    let n = 0;
+    let n = 0, unselected = 0, already = 0, total = 0;
     for (const e of masterPlanEntries()) {
-      if (!entrySelected(e) || queued.has(entryQueueKey(e))) continue;
+      total++;
+      if (queued.has(entryQueueKey(e))) { already++; continue; }
+      if (!entrySelected(e)) { unselected++; continue; }
       if (e.row === undefined) queueAdd(e.word, "master plan", undefined, mirror, "ff");
       else queueAdd(e.word, "master plan", e.row, false, e.kind);
       n++;
     }
-    if (!n) { note("nothing new to queue — selected records already queued or none selected", "warnl"); return; }
-    note(`${n} record(s) queued in master order (PLM → FF → IFF) — review the queue, then start the campaign in burn mode`, "okl");
+    const why = `plan holds ${total} record(s): ${n} queued now, ${already} already in queue, ` +
+      `${unselected} unselected (default-off = already present in the fuse; "select all" forces them on)`;
+    if (!n) { note("nothing new to queue — " + why, "warnl"); return; }
+    note(`${n} record(s) queued in master order (PLM → FF → IFF) — ${why} — review the queue, then start the campaign in burn mode`, "okl");
   }
   document.getElementById("plan-queue-all").onclick = queuePlanRecords;
   window.__queueRecords = queueRecords;   // payload builder (tests + reuse)
@@ -4458,6 +4505,31 @@ LIVEBOOT = r"""
       (s.burn_aborts ? `<span class="pill warnl">burn aborts <b>${s.burn_aborts}</b> (not final — attempts keep firing)</span>` : "") +
       (s.image_verify ? `<span class="pill badl">${esc(s.image_verify)} — window NOT held</span>` : "") +
       held;
+    const shots = (j.stats && j.stats.shots) || [];
+    if (j.adc && j.adc.present) adcKnown = true;
+    if (shots.length || adcKnown) $("gc-scope-card").style.display = "";
+    $("scope-wave").style.display = adcKnown ? "" : "none";
+    $("scope-rail").style.display = adcKnown ? "" : "none";
+    if (!adcKnown) $("scope-note").textContent =
+      "no ADC in pico firmware — outcome strip only";
+    drawShots(shots);
+    if (adcKnown && j.trace_seq && j.trace_seq !== lastTraceSeq) {
+      lastTraceSeq = j.trace_seq;
+      jget("/api/adc/trace").then(t => {
+        drawWave(t);
+        if (t && t.data && t.data.length) {
+          const m = t.meta || {};
+          const dt = (m.sample_ns || 640) * (m.step || 1) / 1e9;
+          const n = t.data.length;
+          const tend = m.t || (Date.now() / 1000 + liveSkew);
+          for (let i = 0; i < n; i++)
+            liveBuf.push([tend - (n - 1 - i) * dt, t.data[i]]);
+          const cut = Date.now() / 1000 + liveSkew - 130;
+          while (liveBuf.length && liveBuf[0][0] < cut) liveBuf.shift();
+          drawLive();
+        }
+      }).catch(() => {});
+    }
     if ((j.log || []).length) {
       const logEl = $("gc-log");
       logEl.textContent = j.log.join("\n");
@@ -4476,6 +4548,14 @@ LIVEBOOT = r"""
       // refresh the burn history when a campaign just finished, and
       // periodically while a non-empty queue idles (catches burns made
       // from another tab/session)
+      if (!j.running && adcKnown && ++railTimer % 2 === 0)
+        jget("/api/adc").then(a => {
+          if (a && a.present && typeof a.nvvdd === "number") {
+            railHist.push(a.nvvdd);
+            if (railHist.length > 150) railHist.shift();
+            drawRail();
+          }
+        }).catch(() => {});
       if (wasRunning && !j.running) loadBurnHist();
       else if (!j.running && burnQueue.length && ++histTimer % 15 === 0)
         loadBurnHist();
@@ -4493,6 +4573,124 @@ LIVEBOOT = r"""
       "Lab preset filled (v_dip 365, t_dip +50, pw 196, pulses 1) — " +
       "v_restore 750 / t_restore -20 have no console inputs; start manually.";
   };
+  // ---- rail scope (conditional: waveform only when the firmware reports
+  // an ADC; the outcome strip works with ANY firmware)
+  let lastTraceSeq = 0, railHist = [], adcKnown = false, railTimer = 0;
+  function scopeLine(cv, pts, ymin, ymax, color) {
+    const c = cv.getContext("2d"), W = cv.width, H = cv.height;
+    c.fillStyle = "#0b0f14"; c.fillRect(0, 0, W, H);
+    if (!pts || pts.length < 2) return;
+    c.strokeStyle = color; c.lineWidth = 1.5; c.beginPath();
+    pts.forEach((v, i) => {
+      const x = i / (pts.length - 1) * (W - 2) + 1;
+      const y = H - 2 - (Math.max(ymin, Math.min(ymax, v)) - ymin) /
+                (ymax - ymin) * (H - 4);
+      i ? c.lineTo(x, y) : c.moveTo(x, y);
+    });
+    c.stroke();
+  }
+  function drawWave(t) {
+    if (!t || !t.data) return;
+    const m = t.meta || {};
+    $("scope-note").textContent = "last: shot " + m.shot + " · " + m.outcome +
+      " · v=" + m.v + " mV · " +
+      Math.round(t.data.length * (m.step || 1) * (m.sample_ns || 640) / 1000) +
+      " µs window · " + Math.round(m.sample_ns || 640) + " ns/sample";
+    scopeLine($("scope-wave"), t.data, 0, 900, "#4ade80");
+  }
+  function drawShots(shots) {
+    const cv = $("scope-shots"), c = cv.getContext("2d"), W = cv.width, H = cv.height;
+    c.fillStyle = "#0b0f14"; c.fillRect(0, 0, W, H);
+    if (!shots || !shots.length) return;
+    const col = {goldilocks: "#22d3ee", over: "#f87171", under: "#60a5fa",
+                 lost: "#9ca3af", hit: "#4ade80", poisoned: "#c084fc",
+                 warm: "#fbbf24"};
+    const shown = shots.slice(-150), slot = (W - 4) / shown.length;
+    shown.forEach((s, i) => {
+      c.fillStyle = col[s.outcome] || "#e5e7eb";
+      const y = s.outcome === "goldilocks" ? 2 : s.outcome === "over" ?
+        Math.round(H / 3) : s.outcome === "under" ? Math.round(2 * H / 3) :
+        s.outcome === "lost" ? H - 12 : Math.round(H / 2);
+      c.fillRect(2 + i * slot, y, Math.max(2, slot - 2), 10);
+    });
+  }
+  function drawRail() { scopeLine($("scope-rail"), railHist, 0, 900, "#fbbf24"); }
+  jget("/api/adc").then(a => { if (a && a.present) adcKnown = true; })
+                 .catch(() => {});
+  // ---- live oscilloscope (streaming; scrolling, autoscale, min/max cols)
+  let liveBuf = [], liveSeq = 0, liveTimer = null, liveSkew = 0;
+  function drawLive() {
+    const cv = $("scope-live"), c = cv.getContext("2d"), W = cv.width, H = cv.height;
+    c.fillStyle = "#0b0f14"; c.fillRect(0, 0, W, H);
+    const win = +$("scope-win").value, now = Date.now() / 1000 + liveSkew;
+    const pts = liveBuf.filter(p => p[0] > now - win);
+    c.strokeStyle = "#1f2937"; c.lineWidth = 1;
+    for (let g = 1; g < 5; g++) { const y = H * g / 5;
+      c.beginPath(); c.moveTo(0, y); c.lineTo(W, y); c.stroke(); }
+    if (pts.length < 2) return;
+    let lo = 1e9, hi = -1e9;
+    for (const p of pts) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; }
+    if (hi - lo < 20) { const m = (hi + lo) / 2; lo = m - 10; hi = m + 10; }
+    const pad = (hi - lo) * 0.1; lo = Math.max(0, lo - pad); hi += pad;
+    const cols = new Array(W).fill(null);
+    for (const p of pts) {
+      const x = Math.floor((1 - (now - p[0]) / win) * (W - 1));
+      if (x < 0 || x >= W) continue;
+      const y = H - (p[1] - lo) / (hi - lo) * H;
+      if (!cols[x]) cols[x] = [y, y];
+      else { if (y < cols[x][0]) cols[x][0] = y; if (y > cols[x][1]) cols[x][1] = y; }
+    }
+    c.strokeStyle = "#4ade80"; c.lineWidth = 1.5; c.beginPath();
+    let started = false;
+    for (let x = 0; x < W; x++) {
+      if (!cols[x]) continue;
+      if (!started) { c.moveTo(x, cols[x][0]); started = true; }
+      else c.lineTo(x, cols[x][0]);
+      c.lineTo(x, cols[x][1]);
+    }
+    c.stroke();
+    c.fillStyle = "#9ca3af"; c.font = "11px monospace";
+    c.fillText(hi.toFixed(0) + " mV", 4, 12);
+    c.fillText(lo.toFixed(0) + " mV", 4, H - 4);
+    c.fillText("-" + win + " s", 4, H - 18);
+    c.fillText("now", W - 28, H - 18);
+  }
+  async function livePoll() {
+    try {
+      const j = await jget("/api/adc/stream?since=" + liveSeq);
+      if (typeof j.now === "number") liveSkew = j.now - Date.now() / 1000;
+      if (j.samples && j.samples.length) {
+        for (const p of j.samples) liveBuf.push(p);
+        liveSeq = j.seq;
+        const cut = Date.now() / 1000 + liveSkew - 130;
+        while (liveBuf.length && liveBuf[0][0] < cut) liveBuf.shift();
+      } else if (typeof j.seq === "number") liveSeq = j.seq;
+      $("scope-state").textContent = j.on ? "streaming " + j.hz + " S/s"
+        : (campaignRunning && adcKnown
+           ? "campaign: per-shot trace feed (pick 1 s window)" : "idle");
+      $("scope-start").disabled = !!j.on;
+      $("scope-stop").disabled = !j.on;
+      drawLive();
+    } catch (e) {}
+  }
+  $("scope-start").onclick = async () => {
+    liveBuf = []; liveSeq = 0;
+    const j = await jpost("/api/adc/stream_start", {hz: +$("scope-hz").value});
+    if (j.error) { alert(j.error); return; }
+    if (!liveTimer) liveTimer = setInterval(livePoll, 400);
+    livePoll();
+  };
+  $("scope-stop").onclick = async () => {
+    await jpost("/api/adc/stream_stop", {});
+    if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+    $("scope-state").textContent = "idle";
+    $("scope-start").disabled = false;
+    $("scope-stop").disabled = true;
+  };
+  setInterval(() => {
+    if (liveTimer || document.getElementById("gc-scope-card").style.display !== "none")
+      drawLive();
+  }, 200);
   function campaignBody(mode) {
     // one builder for every campaign start (gc-start + Arm & burn queue) —
     // the burn queue campaign uses EXACTLY the visible campaign controls.
@@ -4503,6 +4701,7 @@ LIVEBOOT = r"""
       pw: +$("gc-pw").value, gap: +$("gc-gap").value, delay: +$("gc-delay").value,
       t_dip: +$("gc-tdip").value,
       cooldown_s: +$("gc-cooldown").value,
+      trace: ($("gc-trace") && $("gc-trace").checked) || !!liveTimer,
       max_attempts: +$("gc-max").value, port: $("gc-port").value, mode,
       no_revert: $("gc-hold").value === "hold"};
   }
@@ -4597,6 +4796,9 @@ LIVEBOOT = r"""
   };
   setInterval(pollGlitch, 1000);
   pollGlitch();
+  normalizeQueue();  // a queue restored from localStorage may predate the
+                     // order fix — re-establish PLM→FF→IFF before anything
+                     // reads it (check, arm, preview rows).
   loadBurnHist();   // journal-verified burns prune the restored queue on boot
 
   // ---------- VBIOS flash card (task 70) ----------

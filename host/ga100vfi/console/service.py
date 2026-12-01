@@ -2825,6 +2825,11 @@ def check_queue_api(body):
     with _last_check_lock:
         LAST_CHECK.update({"fingerprint": fp, "ok": True, "bdf": target,
                            "t": time.time(), "count": len(norm)})
+    try:
+        _save_state("last-check.json", {"target": target, "fp": fp,
+                                        "records": norm, "rows": rows})
+    except Exception:
+        pass
     return {"ok": True, "fingerprint": fp, "count": len(norm), "rows": rows,
             "fresh_s": CHECK_FRESH_S}
 
@@ -2883,6 +2888,21 @@ GLITCH: dict = {"running": False, "log": [], "stats": {}, "params": None,
                 "window_held": False}
 glitch_lock = threading.Lock()
 glitch_stop = threading.Event()
+# Rail-scope state: ADC capability of the flashed pico firmware + the most
+# recent per-shot NVVDD trace (populated only when the firmware reports an
+# ADC and the campaign starts with trace=true).
+ADC: dict = {"present": False, "sample_ns": None, "nvvdd": None}
+TRACE: dict = {"seq": 0, "meta": None, "data": None}
+trace_lock = threading.Lock()
+# Live oscilloscope streaming ('S <hz>' firmware command — HP-local firmware
+# extension of the dalzy DEBUG build). The streamer owns the pico serial
+# while active; campaigns stop it first (shared port).
+STREAM: dict = {"on": False, "hz": None, "card": None, "thread": None}
+stream_lock = threading.Lock()
+RING: list = []          # [(time.time(), mV)] trimmed to RING_MAX_S
+RING_MAX_S = 130.0
+ring_lock = threading.Lock()
+RING_SEQ = [0]           # monotone sample counter (client cursor)
 
 
 def glog(line):
@@ -3098,7 +3118,8 @@ def campaign_worker(params, records):
             GLITCH["error"] = str(e)
         return
     try:
-        card = Card(params.get("port", "/dev/ttyACM0"))
+        with card_lock:      # never open while an idle ADC probe holds the port
+            card = Card(params.get("port", "/dev/ttyACM0"))
     except Exception as e:
         glog(f"ABORT — cannot open pico serial: {e}")
         with glitch_lock:
@@ -3109,7 +3130,19 @@ def campaign_worker(params, records):
     try:
         card.cmd("@q", 0.3)
         card.cmd("@F 1000000", 0.3)
-        glog("pico firmware: " + card.cmd("v", 0.5).strip())
+        banner = card.cmd("v", 0.5).strip()
+        glog("pico firmware: " + banner)
+        m_ns = re.search(r"sample_ns=([\d.]+)", banner)
+        m_nv = re.search(r"nvvdd=(-?[\d.]+)", banner)
+        ADC["present"] = bool(m_ns or m_nv)
+        ADC["sample_ns"] = float(m_ns.group(1)) if m_ns else None
+        ADC["nvvdd"] = float(m_nv.group(1)) if m_nv else None
+        want_trace = bool(params.get("trace")) and ADC["present"]
+        if params.get("trace") and not ADC["present"]:
+            glog("rail trace requested but firmware reports no ADC — skipped")
+        elif want_trace:
+            glog(f"rail scope: ADC trace ON ({ADC['sample_ns']:g} ns/sample, "
+                 "adds ~7 s/shot for the trace dump)")
         if records:
             glog(f"ARMED burn-on-goldilocks: {len(records)} record(s): " +
                  ", ".join(f"row {r['row']} <- 0x{r['value']:08X}" for r in records))
@@ -3203,11 +3236,21 @@ def campaign_worker(params, records):
                 stats["nack"] += 1
                 glog(f"[{n}] nack wf={rep.writes_failed}")
                 continue
+            tr_data = None
+            if want_trace:
+                try:
+                    tr_data = card.trace()
+                except Exception:
+                    tr_data = None
             if not restore(bdf, wait_s=2.0):
                 stats["lost"] += 1
                 if planner:      # a lost link reads as a too-deep shot
                     planner.record(shot if shot is not None else v_dip, "lost")
-                glog(f"[{n}] link lost")
+                stats.setdefault("shots", []).append(
+                    {"n": n, "outcome": "lost", "v": v_dip,
+                     "delay": delay, "pw": pw})
+                if tr_data is not None:
+                    _store_trace(tr_data, n, v_dip, "lost")
                 # a lost shot still fired its pulses — rest the VRM before
                 # the next one (back-to-back lost shots hammered the card)
                 if cooldown > 0 and n < params.get("max_attempts", 100):
@@ -3272,6 +3315,11 @@ def campaign_worker(params, records):
                     planner.record(shot if shot is not None else v_dip, outcome)
                 if outcome == "lost":
                     stats["lost"] += 1
+                stats.setdefault("shots", []).append(
+                    {"n": n, "outcome": outcome, "v": v_dip,
+                     "delay": delay, "pw": pw})
+                if tr_data is not None:
+                    _store_trace(tr_data, n, v_dip, outcome)
                 if outcome == "goldilocks" and (not records
                                                 or stats["goldilocks"]
                                                 or stats.get("burn_stop")):
@@ -3327,6 +3375,8 @@ def campaign_worker(params, records):
 
 
 def glitch_start(body):
+    if STREAM["on"]:
+        adc_stream_stop_api()   # campaign needs the shared pico serial
     with glitch_lock:
         if GLITCH["running"]:
             return {"error": "campaign already running"}
@@ -3365,6 +3415,9 @@ def glitch_start(body):
         "cooldown_s": min(max(float(body.get("cooldown_s", 1.0)), 0.0),
                           120.0),
         "port": body.get("port", "/dev/ttyACM0"),
+        # rail scope: capture the NVVDD ADC trace after each shot (needs an
+        # ADC/DEBUG firmware; silently ignored otherwise)
+        "trace": bool(body.get("trace")),
         # Goldilocks keeps the window open unless the caller explicitly asks
         # for the classic always-revert behaviour (misses/stops always revert).
         "no_revert": bool(body.get("no_revert", True)),
@@ -3436,12 +3489,166 @@ def glitch_start(body):
     return {"started": True, "params": params, "records": len(records)}
 
 
+def _store_trace(raw, n, v_dip, outcome):
+    """Downsample a raw ADC dump to <=800 mV points for the UI scope."""
+    if not raw:
+        return
+    step = max(1, len(raw) // 800)
+    data = [round(x * 3300.0 / 4095.0, 1) for x in raw[::step]]
+    with trace_lock:
+        TRACE["seq"] += 1
+        TRACE["meta"] = {"shot": n, "v": v_dip, "outcome": outcome,
+                         "sample_ns": ADC.get("sample_ns") or 639.8,
+                         "step": step, "n": len(data), "t": time.time()}
+        TRACE["data"] = data
+
+
+def _stream_reader(card):
+    """Pump 16-bit LE stream bytes into the ring until stopped."""
+    buf = b""
+    try:
+        while STREAM["on"]:
+            chunk = card.s.read(4096)
+            if not chunk:
+                continue
+            buf += chunk
+            n = len(buf) - (len(buf) & 1)
+            if n < 2:
+                continue
+            vals = struct.unpack(f"<{n // 2}H", buf[:n])
+            buf = buf[n:]
+            now = time.time()
+            with ring_lock:
+                for v in vals:
+                    RING.append((now, v * 3300.0 / 4095.0))
+                    RING_SEQ[0] += 1
+                cutoff = now - RING_MAX_S
+                drop = 0
+                while drop < len(RING) and RING[drop][0] < cutoff:
+                    drop += 1
+                if drop:
+                    del RING[:drop]
+    except Exception as e:
+        glog(f"stream reader ended: {e}")
+
+
+def adc_stream_start_api(body):
+    hz = int(body.get("hz", 1000))
+    with glitch_lock:
+        if GLITCH["running"]:
+            return {"error": "campaign running — stop it first (shared serial)"}
+    with stream_lock:
+        if STREAM["on"]:
+            _stream_stop_locked()
+        port = (body.get("port")
+                or (GLITCH.get("params") or {}).get("port")
+                or "/dev/ttyACM0")
+        try:
+            from ..glitch import Card
+            with card_lock:
+                card = Card(port)
+            card.s.reset_input_buffer()
+            card.s.write(f"S {hz}\n".encode())
+            card.s.flush()
+            # byte-wise header read: the byte after the \n is sample byte 0,
+            # so the binary framing is aligned by construction
+            hdr = b""
+            t0 = time.time()
+            while not hdr.endswith(b"\n") and time.time() - t0 < 3:
+                hdr += card.s.read(1)
+            if b"stream start" not in hdr:
+                card.close()
+                return {"error": f"firmware did not start stream: {hdr!r}"}
+        except Exception as e:
+            return {"error": str(e)}
+        with ring_lock:
+            RING.clear()
+            RING_SEQ[0] = 0
+        STREAM.update(on=True, hz=hz, card=card)
+        th = threading.Thread(target=_stream_reader, args=(card,), daemon=True)
+        STREAM["thread"] = th
+        th.start()
+        return {"streaming": True, "hz": hz,
+                "header": hdr.decode(errors="replace").strip()}
+
+
+def _stream_stop_locked():
+    STREAM["on"] = False
+    card, th = STREAM["card"], STREAM["thread"]
+    try:
+        if card:
+            card.s.write(b"s")
+            card.s.flush()
+    except Exception:
+        pass
+    if th:
+        th.join(timeout=2)
+    try:
+        if card:
+            card.close()
+    except Exception:
+        pass
+    STREAM.update(card=None, thread=None, hz=None)
+
+
+def adc_stream_stop_api():
+    with stream_lock:
+        if not STREAM["on"]:
+            return {"streaming": False}
+        _stream_stop_locked()
+        return {"streaming": False}
+
+
+def adc_stream_poll_api(qs):
+    try:
+        since = int(qs.get("since", ["0"])[0])
+    except ValueError:
+        since = 0
+    with ring_lock:
+        seq = RING_SEQ[0]
+        if since < 0 or since > seq:
+            since = 0
+        base = seq - len(RING)
+        idx = max(since - base, 0)
+        pts = list(RING[idx:])
+    if len(pts) > 4000:
+        pts = pts[::len(pts) // 4000 + 1]
+    return {"on": STREAM["on"], "hz": STREAM["hz"], "seq": seq, "now": time.time(),
+            "samples": [[round(t, 3), round(v, 1)] for t, v in pts]}
+
+
+def adc_probe_api():
+    """Idle-time capability probe: ask the pico firmware what it has."""
+    with glitch_lock:
+        if GLITCH["running"]:
+            return dict(ADC)
+    if STREAM["on"]:
+        return {**ADC, "streaming": True}
+    port = (GLITCH.get("params") or {}).get("port", "/dev/ttyACM0")
+    try:
+        from ..glitch import Card
+        with card_lock:
+            with Card(port) as card:
+                banner = card.cmd("v", 0.5).strip()
+    except Exception as e:
+        return {**ADC, "error": str(e)}
+    m_ns = re.search(r"sample_ns=([\d.]+)", banner)
+    m_nv = re.search(r"nvvdd=(-?[\d.]+)", banner)
+    ADC["present"] = bool(m_ns or m_nv)
+    if m_ns:
+        ADC["sample_ns"] = float(m_ns.group(1))
+    if m_nv:
+        ADC["nvvdd"] = float(m_nv.group(1))
+    return dict(ADC)
+
+
 def glitch_status():
     with glitch_lock:
         return {"running": GLITCH["running"], "stats": GLITCH["stats"],
                 "error": GLITCH["error"], "finished": GLITCH["finished"],
                 "result": GLITCH["result"], "params": GLITCH["params"],
                 "window_held": GLITCH.get("window_held", False),
+                "adc": dict(ADC), "trace_seq": TRACE["seq"],
                 "log": GLITCH["log"][-120:]}
 
 
@@ -5890,6 +6097,16 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/glitch/status":
                 self._send(200, json.dumps(glitch_status(), default=str),
                            "application/json")
+            elif path == "/api/adc":
+                self._send(200, json.dumps(adc_probe_api()),
+                           "application/json")
+            elif path == "/api/adc/trace":
+                with trace_lock:
+                    _tb = {"meta": TRACE["meta"], "data": TRACE["data"]}
+                self._send(200, json.dumps(_tb), "application/json")
+            elif path == "/api/adc/stream":
+                self._send(200, json.dumps(adc_stream_poll_api(qs)),
+                           "application/json")
             elif path == "/api/burn/check":
                 try:
                     row = int(qs.get("row", "-1"))
@@ -6008,6 +6225,10 @@ class Handler(BaseHTTPRequestHandler):
                 resp = {"stopping": True}
             elif path == "/api/revert":
                 resp = vrm_revert_now(body)
+            elif path == "/api/adc/stream_start":
+                resp = adc_stream_start_api(body)
+            elif path == "/api/adc/stream_stop":
+                resp = adc_stream_stop_api()
             elif path == "/api/burn":
                 resp = burn_api(body)
             elif path == "/api/burn/preview":
