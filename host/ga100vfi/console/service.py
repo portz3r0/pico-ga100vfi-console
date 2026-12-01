@@ -2754,6 +2754,13 @@ def queue_fingerprint(bdf, records):
     return hashlib.sha256(f"{bdf}|{canon}".encode()).hexdigest()
 
 
+def _int0(v):
+    """Parse a record int the way EVERY other burn endpoint does
+    (int / 0x-hex string, base 0) — plain int() here 500'd on values
+    like '0x80070141' that /api/burn and /api/burn/preview accept."""
+    return int(str(v), 0)
+
+
 def check_queue_api(body):
     """POST /api/burn/check_queue — preview mode for the whole queue:
     batch policies + order + RCHK gate + live per-row values, READ-ONLY.
@@ -2767,9 +2774,9 @@ def check_queue_api(body):
     norm = []
     for rec in recs:
         try:
-            norm.append({"row": int(rec["row"]),
-                         "value": int(rec["value"]) & 0xFFFFFFFF,
-                         "old": int(rec.get("old", 0)) & 0xFFFFFFFF,
+            norm.append({"row": _int0(rec["row"]),
+                         "value": _int0(rec["value"]) & 0xFFFFFFFF,
+                         "old": _int0(rec.get("old", 0)) & 0xFFFFFFFF,
                          "kind": rec.get("kind") or "ff",
                          "mirror": bool(rec.get("mirror"))})
         except (KeyError, TypeError, ValueError):
@@ -2855,8 +2862,8 @@ def queue_start_api(body):
     if target0 is None:
         return {"error": err0}
     fp = queue_fingerprint(target0, [
-        {"row": int(r["row"]), "value": int(r["value"]),
-         "old": int(r.get("old", 0)), "kind": r.get("kind") or "ff",
+        {"row": _int0(r["row"]), "value": _int0(r["value"]),
+         "old": _int0(r.get("old", 0)), "kind": r.get("kind") or "ff",
          "mirror": bool(r.get("mirror"))} for r in recs])
     with _last_check_lock:
         lc = dict(LAST_CHECK)
