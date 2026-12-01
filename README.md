@@ -329,7 +329,6 @@ Regenerated from git ls-files (top two levels; deeper entries annotated):
 ```
 .github/
   FUNDING.yml      funding platforms (buy_me_a_coffee)
-AGENTS.md          rules for coding agents (hardware safety, coding, provenance, verification)
 LICENSE            MIT license
 README.md          this file
 docs/
@@ -349,9 +348,6 @@ host/
   uv.lock          locked host dependencies
   bin/             vendored `nvflash` binary (VBIOS/InfoROM flash paths)
   ga100vfi/        the Python package (below)
-  tests/           pytest suite (28 test_*.py: burn window, queue start, two-step burn,
-                   dedupe, die gate, flash, inforom, preview, rebrand, update, verify…)
-tools/             29 one-shot bench scripts (burn helpers, FF/IFF decoders, probes)
 ```
 
 `host/ga100vfi/`:
