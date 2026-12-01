@@ -434,4 +434,4 @@ The Fuse Console, its GUI and the unlock work in this fork are maintained by
 [operator](https://github.com/portz3r0) — if the console made your surgery easier,
 you can buy me a coffee:
 
-<https://buymeacoffee.com/razk>
+<a href="https://buymeacoffee.com/razk"><img src="https://www.buymeacoffee.com/assets/img/custom_images/yellow_img.png" alt="Support the Project" width="180"></a>
