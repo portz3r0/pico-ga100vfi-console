@@ -4696,6 +4696,69 @@ def _patch_inforom_script():
     return None
 
 
+def _ecc_id_patch_recovery(out, bdf, journal):
+    """Recovery for the nvflash InfoROM device-id gate on the ECC path.
+
+    patch_inforom.py deliberately runs nvflash without overrides, so a
+    card whose InfoROM declares a different device-id than the adapter
+    (normal after a VBIOS rebrand: the PCI id comes from the VBIOS, the
+    InfoROM keeps its factory id) fails verification with 'exit 17,
+    differing objects'. The gate itself is logged only in the run dir's
+    nvflash.log. Recovery mirrors /api/inforom/flash's proven gate
+    logic: take the script's staged patched.ifr, align its ROM-object
+    identity fields to the card's CURRENT ids in a COPY
+    (_ifr_patch_ids), flash that, and verify by readback md5.
+    Returns (info, None) on a completed attempt, (None, reason) on a
+    setup failure, (None, None) when the failure was NOT the id gate
+    (caller keeps the original error)."""
+    m = re.search(r"Backup and NVFlash log: (\S+)", out or "")
+    if not m:
+        return None, "could not locate the staged run directory"
+    d = m.group(1)
+    try:
+        with open(os.path.join(d, "nvflash.log"),
+                  encoding="utf-8", errors="replace") as f:
+            logtxt = f.read()
+    except OSError:
+        logtxt = ""
+    if "ID mismatch" not in logtxt:
+        return None, None
+    cand = os.path.join(d, "patched.ifr")
+    if not os.path.isfile(cand):
+        return None, f"staged patched.ifr missing in {d}"
+    copy, bad = _ifr_patch_ids(cand, bdf)
+    if bad:
+        return None, f"id patch failed: {bad}"
+    nv = nvflash_bin()
+    journal_append(journal, "inforom_ecc", bdf=bdf, step="id-patch-flash",
+                   file=copy)
+    out2, rc2 = _nvflash_run([nv, *_nvflash_dev_args(bdf), "--auto",
+                              "--noconfirm", "--flashinforom", copy],
+                             INFOROM_FLASH_TIMEOUT_S)
+    serial, _s = card_serial(bdf)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    vpath = os.path.join(inforom_backups_dir(),
+                         f"{serial or 'noserial'}-{stamp}-ecc-verify.ifr")
+    out3, rc3 = _nvflash_save_ifr(nv, bdf, vpath)
+    identical = (rc3 == 0 and os.path.exists(vpath)
+                 and md5_of(vpath) == md5_of(copy))
+    journal_append(journal, "inforom_ecc", bdf=bdf, step="id-patch-verify",
+                   ok=identical, readback=vpath)
+    note = ("nvflash's device-id gate refused the raw image (InfoROM "
+            "declares a different id than the adapter — normal after a "
+            "VBIOS rebrand). Flashed the identity-patched copy instead; "
+            + ("readback MATCHES — EEN/ECC are in the InfoROM."
+               if identical else
+               "readback DOES NOT MATCH — do not retry blindly; inspect "
+               + vpath)
+            + " ECC activates at the next COLD BOOT (PSU off).")
+    return {"rc": rc2, "identical": identical, "copy": copy, "verify": vpath,
+            "note": note,
+            "output": (out2 or "") + "\n--- readback ---\n" + (out3 or
+                       "") + "\nflashed copy: " + str(copy) +
+                       "\nverify image: " + vpath}, None
+
+
 def inforom_ecc_api(body):
     """POST /api/inforom/ecc — gpu-unlock patch_inforom.py apply
     --enable-ecc (Zagitta's ECC provisioning flow). ALWAYS runs --dry-run
@@ -4703,8 +4766,12 @@ def inforom_ecc_api(body):
     fails; then the real apply unless dry_run was requested. Guards:
     confirm (apply only), modules unloaded + driver unbound (the script
     itself demands it), script + nvflash present. Backups go to the
-    console's inforom-backups dir (persistent storage). ECC actually
-    takes effect at the next COLD BOOT; verify afterwards with
+    console's inforom-backups dir (persistent storage). If the write is
+    refused by nvflash's device-id gate (InfoROM id != adapter id, e.g.
+    after a VBIOS rebrand), the console automatically retries through
+    _ecc_id_patch_recovery: identity-patched copy of the staged image,
+    flashed and readback-verified (disable with no_id_patch). ECC
+    actually takes effect at the next COLD BOOT; verify afterwards with
     nvidia-smi -q -d ECC (ecc.mode.current/pending = Enabled)."""
     body = body or {}
     dry = bool(body.get("dry_run"))
@@ -4765,16 +4832,28 @@ def inforom_ecc_api(body):
                 "note": "dry-run only — backup + patched image staged in "
                         + bdir + ", card untouched"}
     journal_append(journal, "inforom_ecc", bdf=bdf, step="apply")
+    note = ("ECC requests take effect at the next COLD BOOT (PSU off); "
+            "verify with nvidia-smi -q -d ECC (ecc.mode.current/pending)")
     if CFG["mock"]:
         steps.append({"step": "apply", "output": "mock: ecc apply ok",
                       "rc": 0})
     else:
         out, rc = _nvflash_run(base + ["--enable-ecc"], 300)
         steps.append({"step": "apply", "output": out, "rc": rc})
+        if rc != 0 and "differing objects" in out and not body.get(
+                "no_id_patch"):
+            info, rerr = _ecc_id_patch_recovery(out, bdf, journal)
+            if info:
+                steps.append({"step": "id-patch-flash",
+                              "output": info["output"], "rc": info["rc"]})
+                return {"ok": info["rc"] == 0 and info["identical"],
+                        "steps": steps,
+                        "note": note + " Recovery: " + info["note"]}
+            if rerr:
+                steps.append({"step": "id-patch-flash", "output": rerr,
+                              "rc": 1})
     return {"ok": rc == 0, "steps": steps,
-            "note": "ECC requests take effect at the next COLD BOOT "
-                    "(PSU off); verify with nvidia-smi -q -d ECC "
-                    "(ecc.mode.current/pending)"}
+            "note": note}
 
 
 def inforom_flash_api(body):
