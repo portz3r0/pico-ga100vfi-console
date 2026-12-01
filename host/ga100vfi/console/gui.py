@@ -2754,7 +2754,9 @@ LIVEBOOT = r"""
         // serial predates serial tagging — provenance unknown, possibly a
         // different card in the same slot; the dump-presence backstop in
         // pruneBurnedQueue covers genuine burns on the current card anyway.
-        if (!e.serial || (mine && e.serial !== mine)) return;
+        // And with NO serial of our own (no card / no dump loaded) NOTHING
+        // is attributable — another card's tagged burns must not prune.
+        if (!mine || e.serial !== mine) return;
         histWords.add(e.word >>> 0);
         histRows.add(e.row + ":" + (e.word >>> 0));
       });
