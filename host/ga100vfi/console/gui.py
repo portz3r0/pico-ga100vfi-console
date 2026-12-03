@@ -5810,6 +5810,8 @@ LIVEBOOT = r"""
     if (name === "hbm") { hbmStart(); }
     if (name === "glitch") { loadLayout(); loadGpus(); }
   };
+  // a cold load at #hbm ran switchTab before this hook existed — catch up
+  if ((location.hash || "") === "#hbm") hbmStart();
 
   const savedMs = +(localStorage.getItem("ga100.pollMs") || "0");
   document.getElementById("pollsel").value = String(savedMs);
