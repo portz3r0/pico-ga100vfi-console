@@ -3574,6 +3574,41 @@ def _stream_reader(card):
         glog(f"stream reader ended: {e}")
 
 
+def _stream_poll_reader(card, hz):
+    """Low-rate live scope for firmware without `S <hz>` (the RP2040 port).
+
+    `v` returns a 256-sample averaged NVVDD in one short line, so one poll
+    is one timestamped point. Rate is capped at 20 S/s: a `y` dump is
+    ~64 KB over 115200 baud and would be far slower and hog the serial.
+    """
+    period = 1.0 / max(min(hz, 20), 1)
+    while STREAM["on"]:
+        t0 = time.time()
+        try:
+            with card_lock:
+                if not STREAM["on"]:
+                    break
+                reply = card.cmd("v", wait=0.2, total=1.0)
+            m = re.search(r"nvvdd=(-?[\d.]+)", reply)
+            if m:
+                now = time.time()
+                with ring_lock:
+                    RING.append((now, float(m.group(1)) * 1000.0))
+                    RING_SEQ[0] += 1
+                    cutoff = now - RING_MAX_S
+                    drop = 0
+                    while drop < len(RING) and RING[drop][0] < cutoff:
+                        drop += 1
+                    if drop:
+                        del RING[:drop]
+        except Exception as e:
+            glog(f"stream poll ended: {e}")
+            break
+        dt = period - (time.time() - t0)
+        if dt > 0:
+            time.sleep(dt)
+
+
 def adc_stream_start_api(body):
     hz = int(body.get("hz", 1000))
     with glitch_lock:
@@ -3592,11 +3627,21 @@ def adc_stream_start_api(body):
             if ADC.get("stream") is None:
                 ADC["stream"] = _probe_stream(card)
             if ADC["stream"] is False:
-                card.close()
-                return {"error": "this pico firmware has no S <hz> live "
-                                 "stream (the RP2040 port firmware) — the "
-                                 "per-shot rail trace and the idle rail "
-                                 "sparkline still work"}
+                # RP2040 port firmware: no S <hz>. Fall back to polling
+                # `v` (a 256-sample averaged NVVDD per short line) so the
+                # live scope still works, capped at 20 S/s.
+                with ring_lock:
+                    RING.clear()
+                    RING_SEQ[0] = 0
+                STREAM.update(on=True, hz=min(hz, 20), card=card)
+                th = threading.Thread(target=_stream_poll_reader,
+                                      args=(card, min(hz, 20)),
+                                      daemon=True)
+                STREAM["thread"] = th
+                th.start()
+                return {"streaming": True, "hz": min(hz, 20),
+                        "mode": "poll",
+                        "header": "polling v (firmware has no S <hz>)"}
             card.s.reset_input_buffer()
             card.s.write(f"S {hz}\n".encode())
             card.s.flush()
@@ -5672,7 +5717,11 @@ def _select_uf2(requested, is_rp2040, steps):
                 f"refusing to flash a {want} board with it")
             return None
         return requested
-    rp2040_dirs = ["build-rp2040", "build-debug-rp2040"]
+    # The console repo's own firmware is RP2350-only. RP2040 images come
+    # from clee/pico-ga100vfi@port/rp2040-kb2040 (built with its own
+    # CMakeLists, default build dir "build"), dropped here or in the state
+    # dir.
+    rp2040_dirs = ["build-rp2040", "build-debug-rp2040", "rp2040-port"]
     rp2350_dirs = ["build", "build-debug", "build-pico2",
                    "build-debug-pico2"]
     dirs = rp2040_dirs if is_rp2040 else rp2350_dirs
@@ -5681,9 +5730,12 @@ def _select_uf2(requested, is_rp2040, steps):
     cands.append(os.path.join(FIRMWARE_DIR, "pwmvid.uf2"))
     uf2 = next((c for c in cands if os.path.isfile(c)), None)
     if uf2 is None:
-        build = ("cmake -S firmware -B build-rp2040 "
-                 "-DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON" if is_rp2040
-                 else "cmake -S firmware -B build -DPICO_BOARD=pico2_w")
+        build = ("build clee/pico-ga100vfi@port/rp2040-kb2040 "
+                 "(cmake -S . -B build -DPICO_BOARD=adafruit_kb2040 "
+                 "-DBOARD_RP2040=ON) and copy build/pwmvid.uf2 into "
+                 + os.path.join(CFG.get("state_dir") or "/tmp", "pwmvid.uf2")
+                 if is_rp2040 else
+                 "cmake -S firmware -B build -DPICO_BOARD=pico2_w")
         steps.append(f"no {want} firmware .uf2 on this host — build one "
                      f"({build}) or pass uf2 in the request body")
         return None

@@ -4515,14 +4515,11 @@ LIVEBOOT = r"""
     const shots = (j.stats && j.stats.shots) || [];
     if (j.adc && j.adc.present) adcKnown = true;
     if (j.adc) {
-      // RP2040 port firmware: per-shot trace + rail sparkline, no live
-      // stream command. Hide the live-scope control instead of erroring;
-      // restore it if a firmware with S <hz> is flashed later.
+      // RP2040 port firmware has no S <hz>; the service falls back to
+      // polling v at <=20 S/s so the live scope still works.
       const canStream = j.adc.stream !== false;
-      $("scope-start").style.display = canStream ? "" : "none";
-      $("scope-hz").style.display = canStream ? "" : "none";
       if (adcKnown && !canStream) $("scope-note").textContent =
-        "this firmware has no live stream — per-shot trace only";
+        "polling v at ≤20 S/s (firmware has no S <hz> live stream)";
     }
     if (shots.length || adcKnown) $("gc-scope-card").style.display = "";
     $("scope-wave").style.display = adcKnown ? "" : "none";
@@ -4682,7 +4679,8 @@ LIVEBOOT = r"""
         const cut = Date.now() / 1000 + liveSkew - 130;
         while (liveBuf.length && liveBuf[0][0] < cut) liveBuf.shift();
       } else if (typeof j.seq === "number") liveSeq = j.seq;
-      $("scope-state").textContent = j.on ? "streaming " + j.hz + " S/s"
+      $("scope-state").textContent = j.on
+        ? (j.mode === "poll" ? "polling v " : "streaming ") + j.hz + " S/s"
         : (campaignRunning && adcKnown
            ? "campaign: per-shot trace feed (pick 1 s window)" : "idle");
       $("scope-start").disabled = !!j.on;

@@ -45,16 +45,33 @@ Outputs: `build/pwmvid.uf2` (main firmware), `build/detect.uf2` (standalone I2C 
 
 The console works with the RP2040 port firmware from
 [`clee/pico-ga100vfi@port/rp2040-kb2040`](https://github.com/clee/pico-ga100vfi/tree/port/rp2040-kb2040)
-**as-is**. Build and flash it with the instructions in that branch
-(`cmake -S firmware -B build-rp2040 -DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON`).
-Its BOOTSEL drive is `RPI-RP2`; the console's **⚡ Flash Pico** detects it and
-selects the matching `.uf2`.
+**as-is** — no firmware changes are required.
+
+Build it in **that checkout** (the console repo's `firmware/` is RP2350-only):
+
+```bash
+# in a clee/pico-ga100vfi checkout on port/rp2040-kb2040
+export PICO_SDK_PATH=/path/to-pico-sdk
+cmake -S . -B build -DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON -G Ninja
+ninja -C build
+# -> build/pwmvid.uf2
+```
+
+The console's **⚡ Flash Pico** looks for that image at
+`<state-dir>/pwmvid.uf2`, `<repo>/firmware/build-rp2040/pwmvid.uf2`,
+`<repo>/firmware/rp2040-port/pwmvid.uf2`, or the `uf2` field of
+`POST /api/pico/flash`. Copy `build/pwmvid.uf2` to one of those (or flash
+it by hand): the board's BOOTSEL drive is `RPI-RP2`, and the console picks
+the image matching the detected board family (RPI-RP2 = RP2040,
+RP2350 = RP2350) and refuses a wrong-family image.
 
 The port firmware has no `S <hz>` live-stream command. The console detects
-that once, hides the live-scope control, and keeps the per-shot trace
-(`y`, ~2 µs/sample on RP2040) and the idle rail sparkline, which work on
-the port firmware. Everything else — ADC probe, VRM unlock, campaign,
-guarded burn — uses the same protocol as the RP2350 builds.
+that once and falls back to polling `v` for the live scope (capped at
+20 S/s — the port's `v` returns a 256-sample averaged NVVDD in one short
+line; `y` is a ~64 KB dump and too slow to poll). Per-shot trace
+(`y`, ~2 µs/sample on RP2040) and the idle rail sparkline work as usual.
+Everything else — ADC probe, VRM unlock, campaign, guarded burn — uses
+the same protocol as the RP2350 builds.
 
 ## Flashing
 

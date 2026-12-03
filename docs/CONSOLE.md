@@ -579,9 +579,10 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   firmware `v` banner must report `sample_ns=` or `nvvdd=`; the note then
   says `no ADC in pico firmware — outcome strip only`). The live stream
   needs the `S <hz>` firmware command, which the RP2040 port firmware
-  lacks: the console probes once, hides the live-scope control
-  (`this firmware has no live stream — per-shot trace only`) and keeps
-  the per-shot trace + idle sparkline, which work on that firmware.
+  lacks. The console probes once and falls back to polling `v` (a
+  256-sample averaged NVVDD per short line) for the live scope, capped at
+  20 S/s; the status pill reads `polling v N S/s`. Polling `y` instead
+  would be ~64 KB per point (~1–7 s), so it is not used.
 
 ### Drivers
 
@@ -1146,7 +1147,7 @@ unreadable the honest `BAR0 unreadable` error path is unchanged.
 | GET | `/api/adc` | idle capability probe: asks the pico firmware what it has (`v` banner → `sample_ns=` / `nvvdd=`); refuses to open the port while a campaign or stream owns it |
 | GET | `/api/adc/trace` | latest per-shot NVVDD trace: `meta` (`shot`, `outcome`, `v`, `sample_ns`, `step`, `t`) + downsampled ≤800 mV points (populated only with an ADC/DEBUG firmware and `trace` set) |
 | GET | `/api/adc/stream` | live oscilloscope ring poll (`since` cursor): returns `on`, `hz`, `seq`, `now` and `samples` (time/mV pairs; 130 s ring, thinned to ≤4000 points per response) |
-| POST | `/api/adc/stream_start` | start the live rail stream: opens the pico and sends the `S <hz>` firmware command (bench-local DEBUG-build extension; the RP2040 port firmware has no `S`, so the console probes once and returns `this pico firmware has no S <hz> live stream …` — per-shot trace and the idle sparkline still work), expects the `stream start` header, then pumps 16-bit LE samples into the ring; refuses while a campaign runs (`campaign running — stop it first (shared serial)`) |
+| POST | `/api/adc/stream_start` | start the live rail stream: opens the pico and sends the `S <hz>` firmware command (bench-local DEBUG-build extension), expects the `stream start` header, then pumps 16-bit LE samples into the ring; refuses while a campaign runs (`campaign running — stop it first (shared serial)`). The RP2040 port firmware has no `S <hz>`: the console probes once, then falls back to polling `v` for one averaged NVVDD point per poll (capped at 20 S/s) and returns `mode: poll` with `polling v (firmware has no S <hz>)`; the ring/poll API is identical |
 | POST | `/api/adc/stream_stop` | stop the stream (sends `s`, closes the port) |
 | POST | `/api/glitch/start` | start campaign (`bdf`, `mode: classify\|burn`, `adaptive`, `min_v`/`max_v`, records, `no_revert` — default **true**: a Goldilocks result holds the window open; `trace` — per-shot rail ADC capture for the rail scope (silently skipped when the firmware reports no ADC; the live oscilloscope sets it automatically); `ack_uncertain`) |
 | POST | `/api/glitch/stop` | stop campaign |

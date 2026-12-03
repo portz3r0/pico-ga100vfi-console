@@ -74,8 +74,8 @@ are scrubbed at the network layer before render.*
 - Campaigns refuse to start while a driver is bound to the card
 - **Rail scope + live oscilloscope** on the Glitch & Burn tab (the live
   `S <hz>` stream needs firmware that has it — the RP2040 port firmware
-  doesn't, so there the console hides the live-scope control and keeps
-  the per-shot trace and idle sparkline, which work on any ADC firmware): per-shot NVVDD
+  doesn't, so there the console polls `v` for the live scope (capped at
+  20 S/s) and keeps the per-shot trace and idle sparkline): per-shot NVVDD
   waveform, per-shot outcome strip and an idle-rail sparkline — the waveform
   cards hide cleanly on stock pico firmware without the debug ADC (the outcome
   strip works with any firmware); a scrolling live rail trace streams from the
@@ -174,16 +174,17 @@ net push-pull, so a series resistor keeps the Pico from pulling it below V_IL.
 The console works with the RP2040 port firmware from
 [`clee/pico-ga100vfi@port/rp2040-kb2040`](https://github.com/clee/pico-ga100vfi/tree/port/rp2040-kb2040)
 **as-is** — no firmware changes are required. Build/flash that firmware
-with its own instructions (`-DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON`);
-its pin map is GP0/GP1 I2C, GP10 `PEX_RST`, GP26 ADC, and its BOOTSEL drive
-is `RPI-RP2` instead of `RP2350`.
+from its own checkout with its own instructions
+(`-DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON`); its pin map is
+GP0/GP1 I2C, GP10 `PEX_RST`, GP26 ADC, and its BOOTSEL drive is `RPI-RP2`
+instead of `RP2350`.
 
 On RP2040 the firmware stays at the SDK default clock (no 400 MHz overclock)
 and the ADC runs at ~500 kSa/s (2 µs/sample). The glitch sequence, PMBus
-timing and host protocol are identical to the RP2350 builds; the only
-console feature the port firmware does not provide is the `S <hz>` live
-oscilloscope stream, which the console detects and disables cleanly
-(per-shot trace and the idle rail sparkline still work).
+timing and host protocol are identical to the RP2350 builds. The port
+firmware has no `S <hz>` live-stream command, so the console polls `v` for
+the live scope (capped at 20 S/s) instead; per-shot trace and the idle
+rail sparkline work as usual.
 
 ### Customizing pin definitions
 
