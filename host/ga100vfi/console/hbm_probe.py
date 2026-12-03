@@ -155,6 +155,10 @@ def collect(rd, bdf, smi):
         stacks.append({"letter": letter, "fbp": [f0, f1], "state": state,
                        "temp": temp, "live_fbpas": live_f,
                        "dead_fbpas": dead_f,
+                       # "SK Hynix 16Gb HBM2E · 2022-W31 · serial ..." once a
+                       # DEVICE_ID decode exists (needs sweep writes + a
+                       # driver that passes them); None -> UI hides the row
+                       "identity": None,
                        # FBPA f belongs to FBP f//2 — name the dead FBP
                        "dead_fbps": sorted({f // 2 for f in dead_f})})
 

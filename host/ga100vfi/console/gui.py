@@ -5732,7 +5732,8 @@ LIVEBOOT = r"""
       CFG1 unicast map + OPT_FBP fuses and the FB Falcon's latched HBM temps; GPC
       grid from the TPC status + GPC fuses; link, power and utilisation live from
       nvidia-smi. Pure reads, safe with the miner running. Stack identity
-      (vendor/density/serial) needs the DEVICE_ID sweep, which writes.)</span></h3>
+      (vendor/density/serial) shows here when readable — it needs the DEVICE_ID
+      sweep, whose writes the stock driver drops.)</span></h3>
       <div id="hbm-die"></div>
       <div id="hbm-strip" style="margin-top:10px"></div></div>
     <div class="note" style="margin-top:8px">legend:
@@ -5784,7 +5785,9 @@ LIVEBOOT = r"""
         ` <span style="font-weight:400;font-size:11px">${lbl}</span></div>` +
         `<div class="note mono" style="font-size:10.5px">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}` +
         (s.dead_fbpas && s.dead_fbpas.length ? ` · dead ${s.dead_fbpas.join(",")}` : "") + `</div>` +
-        `<div class="note" style="font-size:10.5px">identity ? — needs DEVICE_ID sweep</div></div>`;
+        // identity row appears only when a DEVICE_ID decode exists
+        (s.identity ? `<div class="note mono" style="font-size:10.5px">${esc(s.identity)}</div>` : "") +
+        `</div>`;
     };
     const gpcBox = i => {
       const gs = (j.gpc_def >> i) & 1 ? "defective"
