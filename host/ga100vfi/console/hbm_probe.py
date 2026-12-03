@@ -160,7 +160,7 @@ def collect(rd, bdf, smi):
     return {
         "bdf": bdf,
         "chipid": rd(OFF_CHIPID),
-        "ga100": (rd(OFF_CHIPID) >> 16) & 0xFF == 0x17,   # GA100 chip id 0x17xx
+        "ga100": (rd(OFF_CHIPID) >> 24) & 0xFF == 0x17,   # GA100 chip id 0x17xxxxxx
         "live_fbpas": live,
         "stacks": stacks,
         "fbp_dis": fbp_dis, "fbp_def": fbp_def,
