@@ -5727,6 +5727,10 @@ LIVEBOOT = r"""
   // ---------- HBM topology pane (read-only: fuse shadows + CFG1 map) ----------
   $("tab-hbm").innerHTML = `
     <div class="card" id="hbm-head"><div class="note">loading…</div></div>
+    <div class="card" style="margin-top:12px"><h3>Die map <span class="note">(hbmmon
+      frame — FBP/stack layout with DEVICE_ID fields when swept, GPC grid with diode
+      temps, PCIe lanes + throughput, power, utilisation; pure reads)</span></h3>
+      <pre id="hbm-frame" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;line-height:1.12;overflow-x:auto;margin:0;white-space:pre"></pre></div>
     <div class="card" style="margin-top:12px"><h3>HBM stacks
       <span class="note">(GA100 FBPA→stack map; liveness from the self-describing
       CFG1 unicast map, dark slots classified by the OPT_FBP fuses; temps are the
@@ -5745,6 +5749,22 @@ LIVEBOOT = r"""
       — pure reads, safe with the miner running; stack identity
       (vendor/density/serial) needs the DEVICE_ID sweep, which writes.</div>`;
   let hbmTimer = null;
+  // hbmmon Canvas palette (hbmmap.PAL) -> css colors
+  const ANSI = {"32":"#6c6","1;32":"#8f8","33":"#cc6","1;33":"#ee8",
+                "31":"#e66","1;31":"#f88","2;37":"#778","36":"#6cc",
+                "1;36":"#8ee","34":"#69c","1;34":"#8bd","35":"#c6c",
+                "1;35":"#e8e","1;37":"#ddd"};
+  function ansi2html(s) {
+    const toks = s.split(/\x1b\[([0-9;]*)m/);
+    let out = "", col = "";
+    for (let i = 0; i < toks.length; i += 2) {
+      out += col ? `<span style="color:${col}">${esc(toks[i])}</span>`
+                 : esc(toks[i]);
+      const c = toks[i + 1];
+      if (c !== undefined) col = c === "0" ? "" : (ANSI[c] || col);
+    }
+    return out;
+  }
   const HBMST = {active: ["var(--ok,#7d7)", "active"],
                  degraded: ["#e6a23c", "degraded"],
                  harvested: ["var(--muted,#8aa)", "harvested"],
@@ -5774,6 +5794,9 @@ LIVEBOOT = r"""
       (sm.name ? ` <span class="ok">${esc(sm.name)}</span>` : "") +
       `<span class="tag">reads via ${esc(j.source)}</span>` +
       `<span class="note mono">updated ${esc(j.ts)}</span></div>`;
+    $("hbm-frame").innerHTML = j.frame
+      ? ansi2html(j.frame)
+      : `<span class="note">${esc(j.frame_err || "no frame")}</span>`;
     $("hbm-stacks").innerHTML = (j.stacks || []).map(s => {
       const [col, lbl] = HBMST[s.state] || HBMST.harvested;
       const dead = new Set(s.dead_fbps || []);

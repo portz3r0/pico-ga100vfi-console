@@ -26,6 +26,9 @@ import struct
 import subprocess
 from datetime import datetime
 
+from . import hbmmap as hm
+from . import hbmmon as hbm
+
 GP_IOC_MAGIC = 0x47
 GP_IOC_INFO = (0 << 30) | (0 << 16) | (GP_IOC_MAGIC << 8) | 1
 GP_IOC_READ32 = (3 << 30) | (12 << 16) | (GP_IOC_MAGIC << 8) | 2
@@ -206,6 +209,16 @@ def hbm_info(bdf=None):
             out = collect(rd, bdf, _smi(bdf))
             out["source"] = source
             out["ts"] = datetime.now().isoformat(timespec="seconds")
+            # full hbmmon ASCII card frame (ANSI), same read-only reader
+            try:
+                cs = hbm.collect(rd, bdf, hm.smi_query())
+                live = hm.live_fbpas(rd)
+                topo = {"stacks": hbm.ro_stacks(set(live), cs["fbp_dis"],
+                                                cs["fbp_def"]),
+                        "gpf": None, "grouped": False}
+                out["frame"] = hbm.render_card(cs, topo, True)
+            except Exception as e:                      # never sink the tab
+                out["frame_err"] = f"{type(e).__name__}: {e}"
             return out
         finally:
             closer()
