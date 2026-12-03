@@ -152,10 +152,14 @@ ADVANCED_UNLOCKS: list[dict] = [
     },
     {
         "id": "plm-unlock",
-        "name": "PLM unlock (FPF direct rows)",
+        "name": "FPF option bits (direct rows)",
         "confidence": "UNVERIFIED",
         "badge": TESTED_EXTERNAL,
-        "notes": ("No tested burn step attributes cleanly to a permanent PLM "
+        "notes": ("RENAMED from 'PLM unlock' 2026-12-03: nothing here "
+                  "reads, writes or burns a PLM register — the PLM "
+                  "opens every burn relies on are RUNTIME window state "
+                  "(id kept as plm-unlock for stored-queue compat). No "
+                  "tested burn step attributes cleanly to a permanent PLM "
                   "change: the PLM opens these plans rely on "
                   "(FUSEWDATA/FUSECTRL/OPT_PLM) are RUNTIME state — the "
                   "plans' own conditions require them open BEFORE burning "

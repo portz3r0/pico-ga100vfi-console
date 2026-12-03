@@ -2475,7 +2475,7 @@ LIVEBOOT = r"""
     <div class="card" id="gb-plan" style="margin-top:12px">
       <h3>Master burn plan — full unlock, one sequence</h3>
       <div class="note" style="margin-bottom:8px">The <b>single</b> burn list: every
-      recommended burn (PLM direct rows, compute unlock, Gen4 permanent, SS0/SS1 IFF
+      recommended burn (FPF option bits, compute unlock, Gen4 permanent, SS0/SS1 IFF
       macros) in <b>one deduplicated table, one global row allocation, correct burn
       order</b> — column fuses first, FF records ascending, IFF macros last. Chain-1
       words are recomputed from <b>this card's own defect readouts</b> (never another
@@ -3026,7 +3026,7 @@ LIVEBOOT = r"""
   // first blank row, so every card displayed the SAME target rows for
   // different words and queueing from two cards could double-queue the same
   // word (the advanced path had no dedup). The master plan is the single
-  // proven burn order — PLM column fuses first (direct rows
+  // proven burn order — FPF option-bit column fuses first (direct rows
   // <222), chain-1 FF records ascending (recomputed per-die via advEffWord),
   // chain-2 Gen4 words, SS0/SS1 IFF macros LAST (manual). Queueable = FF
   // words only (the queue burns FF records at rows 222–487); direct/IFF
@@ -3035,14 +3035,14 @@ LIVEBOOT = r"""
     suggestPlan();   // builds window.__perDieTargets (per-die chain-1 words)
     const byId = id => ADVANCED.find(a => a.id === id) || {steps: []};
     const comp = byId("compute-unlock");
-    // the proven plan burned the PLM column fuses in ROUTING order
+    // the proven plan burned the option-bit column fuses in ROUTING order
     // 6/7 → 48/49 → 2/3, not row order — keep that sequence.
     const PLM_ORDER = [6, 48, 2];
     const plm = byId("plm-unlock").steps.slice().sort(
       (a, b) => PLM_ORDER.indexOf(a.rows[0]) - PLM_ORDER.indexOf(b.rows[0]));
     const rows = D.rows || {};
     return [
-      {id: "plm", title: "1 · PLM unlock — direct rows (burn FIRST, routing order 6/7 → 48/49 → 2/3)",
+      {id: "plm", title: "1 · FPF option bits — direct rows (burn FIRST, routing order 6/7 → 48/49 → 2/3)",
        note: "Main-array option-bit delta writes on mirror pairs — queueable as kind=direct: ONE write per row (the FF two-step is a record hazard control, not applied), pair-partner enforced, and the campaign runs the RCHK repair-array gate pre-arm: the live RIR repair array is read and the start refuses if a repair entry targets a protected column.",
        entries: plm.map((s, i) => ({kind: "direct", step: s, key: "plm" + i,
          rows: s.rows.map(r => ({row: r, word: (((rows[String(r)] || 0) | s.delta) >>> 0)}))}))},
@@ -3347,7 +3347,7 @@ LIVEBOOT = r"""
     renderQueue();
   }
   function normalizeQueue() {
-    // server burn-order invariant: PLM direct first, FF ascending, IFF
+    // server burn-order invariant: direct rows first, FF ascending, IFF
     // LAST (IFF_RECORD.start moves — every FF record must sit below it).
     // Re-queueing an FF word after the plan's IFF macros (e.g. DEVID)
     // must not lock the check; stable sort keeps routing order (6/7 →
@@ -3729,7 +3729,7 @@ LIVEBOOT = r"""
   }
   function queuePlanRecords() {
     // single queue path for the master plan: queues every SELECTED record
-    // in master burn order — PLM direct rows first, FF words ascending,
+    // in master burn order — FPF option-bit direct rows first, FF words ascending,
     // IFF macros last — skipping records already in the queue (one word,
     // one row). FF mirror follows the burn form's "burn mirror row too"
     // setting; direct/IFF rows are FIXED (customRow), never mirrored.
@@ -3749,7 +3749,7 @@ LIVEBOOT = r"""
     const why = `plan holds ${total} record(s): ${n} queued now, ${already} already in queue, ` +
       `${unselected} unselected (default-off = already present in the fuse; "select all" forces them on)`;
     if (!n) { note("nothing new to queue — " + why, "warnl"); return; }
-    note(`${n} record(s) queued in master order (PLM → FF → IFF) — ${why} — review the queue, then start the campaign in burn mode`, "okl");
+    note(`${n} record(s) queued in master order (direct → FF → IFF) — ${why} — review the queue, then start the campaign in burn mode`, "okl");
   }
   document.getElementById("plan-queue-all").onclick = queuePlanRecords;
   window.__queueRecords = queueRecords;   // payload builder (tests + reuse)

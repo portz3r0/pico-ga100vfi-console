@@ -376,7 +376,7 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   `host/ga100vfi/advanced_unlocks.py` (`ADVANCED_UNLOCKS`), embedded into
   the page by `build_html` (`__ADVANCED__`); plan provenance and decode
   reasoning: `evidence/30-advanced-unlocks.md`). Items: **PCIe Gen4
-  permanent**, **PLM unlock**, **Compute unlock (full floorsweep +
+  permanent**, **FPF option bits (direct rows)**, **Compute unlock (full floorsweep +
   SS0/SS1)**. Each item shows its FF word(s) with chain/block/field
   decode and a **TESTED badge** naming the test scope:
   `TESTED · EXTERNAL` (burn executed and confirmed working on cards
@@ -493,7 +493,7 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   duplicate custom row before burning`), enforcing **one word, one row**
   (fuses OR; sharing a row corrupts both). Queue entries are optionally
   mirrored (mirror is opt-in, off by default); **clear queue** empties it.
-  The queue **self-sorts to the server burn order** — PLM direct rows
+  The queue **self-sorts to the server burn order** — FPF option-bit direct rows
   first, FF words ascending, IFF macros LAST (a stable sort keeps routing
   and macro order intact inside each class) — on load (a queue restored
   from localStorage is re-normalized before anything reads it) and on

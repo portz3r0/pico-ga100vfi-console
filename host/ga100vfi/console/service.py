@@ -1593,8 +1593,8 @@ def ff_policy(layout, row, mirror=False, value=None):
     return issues
 
 
-# ------------------------------------------- direct (PLM) + IFF macro queue kinds
-# razk burned the PLM column-fuse pairs and the SS0/SS1 IFF macros in the
+# ------------------------------- direct (FPF option bits) + IFF macro queue kinds
+# razk burned the FPF option-bit column-fuse pairs and the SS0/SS1 IFF macros in the
 # SAME campaign as the FF records, under the same window, with the RCHK
 # repair-array gate on the direct rows. The console queue now carries them
 # as kind="direct" / kind="iff" records; ff_policy stays the FF gate.
@@ -2653,21 +2653,21 @@ def arm_api(body):
 
 def validate_burn_queue(bdf, records):
     """Batch policy validation shared by glitch_start and check_queue_api:
-    burn order (PLM first, FF ascending, IFF LAST), per-kind placement
+    burn order (direct rows first, FF ascending, IFF LAST), per-kind placement
     policy, and the RCHK repair-array gate for direct rows. Returns None
     when the queue is valid, else a precise error dict. READ-ONLY."""
     layout = ff_layout(bdf)
     if "error" in layout:
         return {"error": "cannot scan FF region: " + layout["error"]}
-    # proven burn order: PLM column fuses first, FF ascending, IFF macros
+    # proven burn order: FPF option-bit column fuses first, FF ascending, IFF macros
     # LAST — enforced: no non-iff record may follow an iff record.
     kinds = [r["kind"] for r in records]
     if "iff" in kinds:
         tail = [k for k in kinds[kinds.index("iff"):] if k != "iff"]
         if tail:
             return {"error": "burn order: iff macro records must be the "
-                    "LAST records in the queue (burn order: PLM first, "
-                    "FF ascending, IFF last)"}
+                    "LAST records in the queue (burn order: direct rows "
+                    "first, FF ascending, IFF last)"}
     ff_rows = [r["row"] for r in records if r["kind"] == "ff"]
     direct_rows = {r["row"] for r in records if r["kind"] == "direct"}
     for rec in records:
