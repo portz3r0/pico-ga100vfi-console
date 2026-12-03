@@ -4,7 +4,7 @@ Fuse Console for NVIDIA GA100 boards (CMP 170HX) — a web GUI over the
 [`pico-ga100vfi`](https://github.com/dalzyu/pico-ga100vfi) voltage-glitch
 toolchain (itself inspired by
 [`kate-land/ga100vfi`](https://github.com/kate-land/ga100vfi)), on generic
-RP2350A / RP2350B boards using an I2C-only actuation path.
+RP2350A / RP2350B and RP2040 (KB2040) boards using an I2C-only actuation path.
 
 > **WARNING — FUSE BURNS ARE PERMANENT AND CAN BRICK YOUR GPU.** Every burn is
 > an irreversible one-time-programmable write: a wrong or malformed record can
@@ -72,7 +72,10 @@ are scrubbed at the network layer before render.*
   (v_dip/delay/pw),
   and can burn the checked payload in-process on the first Goldilocks
 - Campaigns refuse to start while a driver is bound to the card
-- **Rail scope + live oscilloscope** on the Glitch & Burn tab: per-shot NVVDD
+- **Rail scope + live oscilloscope** on the Glitch & Burn tab (the live
+  `S <hz>` stream needs firmware that has it — the RP2040 port firmware
+  doesn't, so there the console hides the live-scope control and keeps
+  the per-shot trace and idle sparkline, which work on any ADC firmware): per-shot NVVDD
   waveform, per-shot outcome strip and an idle-rail sparkline — the waveform
   cards hide cleanly on stock pico firmware without the debug ADC (the outcome
   strip works with any firmware); a scrolling live rail trace streams from the
@@ -143,7 +146,7 @@ This repo handles the voltage-glitch step (getting the card into the Goldilocks
 state). For the deep dive on how the GA100 fuse controller works, read
 [Kate's blog post](https://blog.kate.land/posts/using-voltage-glitching-to-unlock-the-a100/).
 
-## How to connect Pico 2 to 170HX Board
+## How to connect a Pico / Pico 2 to 170HX Board
 
 | Connection | Required? | Purpose |
 |---|---|---|
@@ -166,9 +169,21 @@ net push-pull, so a series resistor keeps the Pico from pulling it below V_IL.
 |---|---|---|
 | RP2350B *(default, tested)* | Pico 2 W, Waveshare Plus-W | GP42 (ADC2) |
 | RP2350A | Pico 2 | GP26–GP29 only |
+| RP2040 (KB2040 port) | Adafruit KB2040 | GP26 (A0) |
 
-`firmware/board.h` holds the pin map and validates family, ADC, and hardware I2C
-pin choices at compile time.
+The console works with the RP2040 port firmware from
+[`clee/pico-ga100vfi@port/rp2040-kb2040`](https://github.com/clee/pico-ga100vfi/tree/port/rp2040-kb2040)
+**as-is** — no firmware changes are required. Build/flash that firmware
+with its own instructions (`-DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON`);
+its pin map is GP0/GP1 I2C, GP10 `PEX_RST`, GP26 ADC, and its BOOTSEL drive
+is `RPI-RP2` instead of `RP2350`.
+
+On RP2040 the firmware stays at the SDK default clock (no 400 MHz overclock)
+and the ADC runs at ~500 kSa/s (2 µs/sample). The glitch sequence, PMBus
+timing and host protocol are identical to the RP2350 builds; the only
+console feature the port firmware does not provide is the `S <hz>` live
+oscilloscope stream, which the console detects and disables cleanly
+(per-shot trace and the idle rail sparkline still work).
 
 ### Customizing pin definitions
 
@@ -186,8 +201,8 @@ rebuild and reflash:
   | `i2c1` | `GP % 4 == 2` (`2, 6, 10, 14, 18, 22, 26`, …) | `GP % 4 == 3` (`3, 7, 11, 15, 19, 23, 27`, …) |
 
 - **`PIN_PEX_RST`:** any unused GPIO (`0–29` on RP2350A, `0–47` on RP2350B).
-- **`PIN_NVVDD_ADC`:** any ADC-capable pin for your chip (`GP26–GP29` on RP2350A,
-  `GP40–GP47` on RP2350B).
+- **`PIN_NVVDD_ADC`:** any ADC-capable pin for your chip (`GP26–GP29` on
+  RP2350A, `GP40–GP47` on RP2350B).
 
 *(Note: `firmware/detect.c` is a standalone probe and keeps its own `I2C_SDA = 0`,
 `I2C_SCL = 1`, `i2c0` constants.)*
@@ -196,7 +211,9 @@ rebuild and reflash:
 
 Prebuilt `.uf2` binaries (RP2350B `pico2_w` and RP2350A `pico2`, normal and debug)
 are attached to [GitHub Releases](https://github.com/dalzyu/pico-ga100vfi/releases).
-To build from source:
+The RP2040/KB2040 port is built from source with its own instructions and
+flashed the same way — its BOOTSEL drive is `RPI-RP2` instead of `RP2350`.
+To build the console's firmware (RP2350) from source:
 
 ```sh
 export PICO_SDK_PATH=/path/to-pico-sdk
@@ -208,17 +225,20 @@ ninja -C build
 # RP2350A (Pico 2)
 cmake -S firmware -B build-pico2 -DPICO_BOARD=pico2 -DBOARD_RP2350A=ON -G Ninja
 ninja -C build-pico2
+
 ```
 
 Outputs `build/pwmvid.uf2` and `build/detect.uf2`. Hold BOOTSEL, plug USB, and copy
-the `.uf2` onto the `RP2350` drive. More detail in [`docs/BUILD.md`](docs/BUILD.md).
+the `.uf2` onto the `RP2350` drive (`RPI-RP2` on RP2040). More detail in
+[`docs/BUILD.md`](docs/BUILD.md).
 
 ### Debug build (budget oscilloscope)
 
 The normal build is minimal: stock 150 MHz clocks, no ADC. For tuning and
 debugging, a **debug build** adds a 400 MHz overclock and
-NVVDD rail sampling on the family ADC pin — GP42 on RP2350B, GP26 on RP2350A
-(wire the NVVDD sense point to `PIN_NVVDD_ADC` from `firmware/board.h`):
+NVVDD rail sampling on the family ADC pin — GP42 on RP2350B, GP26 on
+RP2350A (wire the NVVDD sense point to `PIN_NVVDD_ADC` from
+`firmware/board.h`):
 
 ```sh
 cmake -S firmware -B build-debug -DPICO_BOARD=pico2_w -DDEBUG=ON -G Ninja
@@ -227,11 +247,12 @@ ninja -C build-debug
 # RP2350A (Pico 2) debug build
 cmake -S firmware -B build-debug-pico2 -DPICO_BOARD=pico2 -DBOARD_RP2350A=ON -DDEBUG=ON -G Ninja
 ninja -C build-debug-pico2
+
 ```
 
 With `-DDEBUG=ON`:
 - 400 MHz overclock (VREG 1.50 V; only QMI M0 CLKDIV is raised, to 8, with a masked write that leaves the bootrom's other timing fields untouched, plus a no-allocate XIP dummy read and __dsb/__isb before the clk_sys switch; the banner prints the M0 timing before and after)
-- NVVDD ADC on the family ADC pin (GP42 on RP2350B, GP26 on RP2350A) at ~4.17 MSa/s (240 ns/sample)
+- NVVDD ADC on the family ADC pin (GP42 on RP2350B, GP26 on RP2350A) at ~4.17 MSa/s (240 ns/sample); the RP2040 port's ADC runs at ~500 kSa/s (2 µs/sample)
 - `y` dumps a 16384-sample rail trace
 - `v` reports the live rail voltage
 - `glitch done` includes an `nvvdd=` average

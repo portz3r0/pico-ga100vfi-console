@@ -1,4 +1,4 @@
-"""Serial client for the RP2350 firmware and one-attempt issuance."""
+"""Serial client for the RP2040/RP2350 firmware and one-attempt issuance."""
 from __future__ import annotations
 
 import re

@@ -36,9 +36,25 @@ ninja -C build-debug
 # Debug build on RP2350A (Pico 2)
 cmake -S firmware -B build-debug-pico2 -DPICO_BOARD=pico2 -DBOARD_RP2350A=ON -DDEBUG=ON -G Ninja
 ninja -C build-debug-pico2
+
 ```
 
 Outputs: `build/pwmvid.uf2` (main firmware), `build/detect.uf2` (standalone I2C probe).
+
+## RP2040 (KB2040) — use the port firmware
+
+The console works with the RP2040 port firmware from
+[`clee/pico-ga100vfi@port/rp2040-kb2040`](https://github.com/clee/pico-ga100vfi/tree/port/rp2040-kb2040)
+**as-is**. Build and flash it with the instructions in that branch
+(`cmake -S firmware -B build-rp2040 -DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON`).
+Its BOOTSEL drive is `RPI-RP2`; the console's **⚡ Flash Pico** detects it and
+selects the matching `.uf2`.
+
+The port firmware has no `S <hz>` live-stream command. The console detects
+that once, hides the live-scope control, and keeps the per-shot trace
+(`y`, ~2 µs/sample on RP2040) and the idle rail sparkline, which work on
+the port firmware. Everything else — ADC probe, VRM unlock, campaign,
+guarded burn — uses the same protocol as the RP2350 builds.
 
 ## Flashing
 

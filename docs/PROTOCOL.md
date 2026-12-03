@@ -57,11 +57,12 @@ is the captured-rail average and is **present only in the debug build**
 |---|---|
 | `u` | Unlock the MP2888B (password `0x7C25`), then always re-write reg `0x13` = `0x00` and config ID `0x46` = `0x1229` and read both back (see below) |
 | `z` | Lock status → `cml=0x<hh> pwd=<0|1> e1=0x<hh><hh> vout=0x<hh><hh>` |
-| `v` | Status → debug build: `clk=<n> MHz  nvvdd=<v.vvvv> V  sample_ns=<f>  last reset: <…>`; normal build: `clk=<n> MHz  last reset: <…>  fw=lab-psr1` |
+| `v` | Status → ADC build: `clk=<n> MHz  vsel=<stock|1.50V>  nvvdd=<v.vvvv> V  sample_ns=<f>  last reset: <…>`; no-ADC build: `clk=<n> MHz  vsel=<…>  nvvdd=N/A  last reset: <…>  fw=lab-psr1` |
 | `y` | NVVDD trace → header `trace n=<n> sample_ns=<f>` then `<n>` hex samples; `trace: built without DEBUG` in the normal build |
+| `S <hz>` / `s` | live oscilloscope: `stream start hz=<hz> sample_ns=<f>` then raw 16-bit LE ADC samples until any byte (the console sends `s`) → `stream stop`; only firmware that implements it (the RP2040 port does not — the console detects that and hides the live scope) |
 | `w` | Revert |
 | `k` / `K` | `k`: capture the card's own six transient-response registers, then apply the `fast` profile; `K`: write the **captured** values back (nothing captured → nothing written) |
-| `b` | Reboot RP2350 into USB BOOTSEL mode |
+| `b` | Reboot the RP2040/RP2350 into USB BOOTSEL mode |
 
 `MATCH` in the `u` response means the password was accepted. Every `u` then
 prints a second line, `unlock <MATCH|LOCKED|ERR> wp=<hh|ERR> cfg=<hhhh|ERR>[
@@ -106,6 +107,8 @@ Firmware marker: banner `[lab: card profile save/restore]`, `v` line
 - After the dip the firmware restores `VOUT_COMMAND` to the stock code and hands the
   rail back to PWM-VID mode, so an interrupted run cannot leave NVVDD low.
 - The NVVDD ADC is read-only and never gates actuation, so the sense wire
-  (`PIN_NVVDD_ADC` in `firmware/board.h`: GP42 on RP2350B, GP26 on RP2350A) is
-  optional. The ADC exists only in the debug build (`-DDEBUG=ON`); the normal build
-  never touches the ADC pin — just leave it unwired.
+  (`PIN_NVVDD_ADC` in `firmware/board.h`: GP42 on RP2350B, GP26 on
+  RP2350A) is optional. The ADC exists only in the debug build
+  (`-DDEBUG=ON`); the normal build never touches the ADC pin — just leave
+  it unwired. The RP2040 port's ADC runs at ~500 kSa/s (2 µs/sample);
+  RP2350 debug builds reparent clk_adc to PLL_SYS for ~240 ns/sample.

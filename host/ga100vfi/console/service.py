@@ -2898,7 +2898,8 @@ glitch_stop = threading.Event()
 # Rail-scope state: ADC capability of the flashed pico firmware + the most
 # recent per-shot NVVDD trace (populated only when the firmware reports an
 # ADC and the campaign starts with trace=true).
-ADC: dict = {"present": False, "sample_ns": None, "nvvdd": None}
+ADC: dict = {"present": False, "sample_ns": None, "nvvdd": None,
+             "stream": None}   # None = not probed yet; S <hz> support
 TRACE: dict = {"seq": 0, "meta": None, "data": None}
 trace_lock = threading.Lock()
 # Live oscilloscope streaming ('S <hz>' firmware command — HP-local firmware
@@ -3144,6 +3145,9 @@ def campaign_worker(params, records):
         ADC["present"] = bool(m_ns or m_nv)
         ADC["sample_ns"] = float(m_ns.group(1)) if m_ns else None
         ADC["nvvdd"] = float(m_nv.group(1)) if m_nv else None
+        if ADC["present"] and ADC["stream"] is None:
+            with card_lock:
+                ADC["stream"] = _probe_stream(card)
         want_trace = bool(params.get("trace")) and ADC["present"]
         if params.get("trace") and not ADC["present"]:
             glog("rail trace requested but firmware reports no ADC — skipped")
@@ -3505,9 +3509,40 @@ def _store_trace(raw, n, v_dip, outcome):
     with trace_lock:
         TRACE["seq"] += 1
         TRACE["meta"] = {"shot": n, "v": v_dip, "outcome": outcome,
-                         "sample_ns": ADC.get("sample_ns") or 639.8,
+                         "sample_ns": ADC.get("sample_ns") or 2000.0,
                          "step": step, "n": len(data), "t": time.time()}
         TRACE["data"] = data
+
+
+def _probe_stream(card):
+    """One-shot probe for the `S <hz>` live stream (cached in ADC['stream']).
+
+    Starts a 10 S/s stream and stops it with 's'. Firmware without the
+    command (the RP2040 port) ignores the line and answers nothing, so the
+    probe is side-effect-free there. Returns False when unsupported."""
+    try:
+        card.s.reset_input_buffer()
+        card.s.write(b"S 10\n")
+        card.s.flush()
+        hdr = b""
+        t0 = time.time()
+        while b"\n" not in hdr and time.time() - t0 < 0.8:
+            chunk = card.s.read(256)
+            if chunk:
+                hdr += chunk
+        if b"stream start" not in hdr:
+            return False
+        card.s.write(b"s")
+        card.s.flush()
+        buf = b""
+        t0 = time.time()
+        while b"stream stop" not in buf and time.time() - t0 < 1.0:
+            chunk = card.s.read(4096)
+            if chunk:
+                buf += chunk
+        return True
+    except Exception:
+        return False
 
 
 def _stream_reader(card):
@@ -3554,6 +3589,14 @@ def adc_stream_start_api(body):
             from ..glitch import Card
             with card_lock:
                 card = Card(port)
+            if ADC.get("stream") is None:
+                ADC["stream"] = _probe_stream(card)
+            if ADC["stream"] is False:
+                card.close()
+                return {"error": "this pico firmware has no S <hz> live "
+                                 "stream (the RP2040 port firmware) — the "
+                                 "per-shot rail trace and the idle rail "
+                                 "sparkline still work"}
             card.s.reset_input_buffer()
             card.s.write(f"S {hz}\n".encode())
             card.s.flush()
@@ -3637,6 +3680,8 @@ def adc_probe_api():
         with card_lock:
             with Card(port) as card:
                 banner = card.cmd("v", 0.5).strip()
+                if ADC["stream"] is None:
+                    ADC["stream"] = _probe_stream(card)
     except Exception as e:
         return {**ADC, "error": str(e)}
     m_ns = re.search(r"sample_ns=([\d.]+)", banner)
@@ -3646,6 +3691,8 @@ def adc_probe_api():
         ADC["sample_ns"] = float(m_ns.group(1))
     if m_nv:
         ADC["nvvdd"] = float(m_nv.group(1))
+    if not ADC["present"]:
+        ADC["stream"] = False
     return dict(ADC)
 
 
@@ -3692,7 +3739,7 @@ def vrm_revert_now(body):
 
 
 # ---------------------------------------------------------------- ports + gpus
-PICO_VID = "0x2e8a"   # Raspberry Pi Ltd — what the pico (RP2350) enumerates as
+PICO_VID = "0x2e8a"   # Raspberry Pi Ltd — RP2040 and RP2350 both enumerate with it
 
 
 def _tty_usb_ids(tty, sysfs_tty_dir="/sys/class/tty"):
@@ -5582,9 +5629,72 @@ def _pico_umount(mnt):
     return not os.path.ismount(mnt)
 
 
+# UF2 family IDs (pico-sdk boot/uf2.h). RP2350 images may carry the
+# RP2350_ARM_S or ABSOLUTE family id, so both count as RP2350 here.
+UF2_FAMILY_RP2040 = 0xE48BFF56
+UF2_FAMILY_RP2350 = (0xE48BFF57, 0xE48BFF59, 0xE48BFF5B)
+
+
+def _uf2_family(path):
+    """Family id from the first UF2 block (flags bit 0x2000), or None for
+    a non-UF2 / family-less image."""
+    try:
+        with open(path, "rb") as f:
+            hdr = f.read(32)
+        if len(hdr) < 32:
+            return None
+        magic0, magic1, flags, _a, _s, _b, _n, family = \
+            struct.unpack("<IIIIIIII", hdr)
+        if magic0 != 0x0A324655 or magic1 != 0x9E5D5157:
+            return None
+        return family if flags & 0x2000 else None
+    except OSError:
+        return None
+
+
+def _select_uf2(requested, is_rp2040, steps):
+    """Pick the .uf2 for the detected BOOTSEL family. An explicit request
+    must match the board; otherwise the first existing family-matching
+    build dir wins. Returns a path, or None after appending the reason to
+    steps."""
+    want = "RP2040" if is_rp2040 else "RP2350"
+    if requested:
+        if not os.path.isfile(requested):
+            steps.append(f"requested uf2 not found: {requested}")
+            return None
+        fam = _uf2_family(requested)
+        ok = (fam == UF2_FAMILY_RP2040) if is_rp2040 else (
+            fam in UF2_FAMILY_RP2350)
+        if not ok:
+            fam_s = f"{fam:#010x}" if fam is not None else "unknown"
+            steps.append(
+                f"{requested} is not a {want} image (UF2 family {fam_s}) — "
+                f"refusing to flash a {want} board with it")
+            return None
+        return requested
+    rp2040_dirs = ["build-rp2040", "build-debug-rp2040"]
+    rp2350_dirs = ["build", "build-debug", "build-pico2",
+                   "build-debug-pico2"]
+    dirs = rp2040_dirs if is_rp2040 else rp2350_dirs
+    cands = [os.path.join(CFG.get("state_dir") or "/tmp", "pwmvid.uf2")]
+    cands += [os.path.join(FIRMWARE_DIR, d, "pwmvid.uf2") for d in dirs]
+    cands.append(os.path.join(FIRMWARE_DIR, "pwmvid.uf2"))
+    uf2 = next((c for c in cands if os.path.isfile(c)), None)
+    if uf2 is None:
+        build = ("cmake -S firmware -B build-rp2040 "
+                 "-DPICO_BOARD=adafruit_kb2040 -DBOARD_RP2040=ON" if is_rp2040
+                 else "cmake -S firmware -B build -DPICO_BOARD=pico2_w")
+        steps.append(f"no {want} firmware .uf2 on this host — build one "
+                     f"({build}) or pass uf2 in the request body")
+        return None
+    steps.append(f"selected {want} image {uf2}")
+    return uf2
+
+
 def pico_flash_api(body):
-    """POST /api/pico/flash — flash a firmware .uf2 into the Pico 2 from
-    the console. Sends 'b' to the pico port (the firmware's BOOTSEL
+    """POST /api/pico/flash — flash a firmware .uf2 into the Pico / Pico 2
+    (RP2040 / RP2350) from the console. Sends 'b' to the pico port
+    (the firmware's BOOTSEL
     reboot) unless a BOOTSEL drive is already up, waits for the RP2
     mass-storage, mounts it, copies the .uf2 (the drive auto-detaches and
     the board reboots on write), then reopens the serial port and reads
@@ -5604,19 +5714,11 @@ def pico_flash_api(body):
                                  "revert or power-cycle first"}
         except Exception:
             pass
-    uf2 = str(body.get("uf2") or "").strip()
-    cands = ([uf2] if uf2 else []) + [
-        os.path.join(CFG.get("state_dir") or "/tmp", "pwmvid.uf2"),
-        os.path.join(FIRMWARE_DIR, "build", "pwmvid.uf2"),
-        os.path.join(FIRMWARE_DIR, "pwmvid.uf2")]
-    uf2 = next((c for c in cands if os.path.isfile(c)), None)
-    if not uf2:
-        return {"error": "no firmware .uf2 on this host — build one "
-                         "(cmake -DPICO_BOARD=pico2_w … && make pwmvid.uf2) "
-                         "and place it at " + cands[-1] + " or "
-                         + os.path.join(CFG.get("state_dir") or "/tmp",
-                                        "pwmvid.uf2")}
+    requested_uf2 = str(body.get("uf2") or "").strip()
     steps = []
+    # Board family is only knowable from the BOOTSEL drive label — pick the
+    # matching image AFTER the drive appears. Flashing an RP2040 image onto
+    # an RP2350 (or vice versa) bricks the flash until the next BOOTSEL.
     dev, label = _pico_bootsel_drive()
     if dev is None:
         err = _pico_boot_bootsel(port)
@@ -5634,6 +5736,10 @@ def pico_flash_api(body):
         return {"error": "no RP2 BOOTSEL drive appeared within 20 s",
                 "steps": steps}
     steps.append(f"BOOTSEL drive {dev} ({label}) is up")
+    is_rp2040 = str(label).upper() == "RPI-RP2"
+    uf2 = _select_uf2(requested_uf2, is_rp2040, steps)
+    if not uf2:
+        return {"error": steps[-1], "steps": steps}
     mnt = os.path.join(tempfile.gettempdir(), "ga100vfi-flash")
     os.makedirs(mnt, exist_ok=True)
     if not os.path.ismount(mnt):
@@ -5650,6 +5756,9 @@ def pico_flash_api(body):
         if not _pico_umount(mnt):
             steps.append("warning: unmount did not settle — the Pico "
                          "re-enumerates anyway; recheck the drive")
+    # the board may now run different firmware: re-probe on next /api/adc
+    ADC["present"] = False
+    ADC["stream"] = None
     banner = None
     for _ in range(20):
         time.sleep(0.5)
@@ -5668,8 +5777,14 @@ def pico_flash_api(body):
                 break
         except Exception:
             banner = None
+    # Console-compatible firmware identifies itself in the `v` line:
+    # the console lab build carries fw=lab-psr1; the RP2040 port build
+    # (clee/pico-ga100vfi) reports vsel= + nvvdd=/sample_ns= instead.
+    low = (banner or "").lower()
+    fw_marker = ("lab-psr1" in low or "vsel=" in low
+                 or "nvvdd=n/a" in low)
     return {"flashed": True, "uf2": uf2, "steps": steps, "banner": banner,
-            "fw_marker": "lab-psr1" in (banner or ""),
+            "fw_marker": fw_marker,
             "note": ("banner read back over " + port if banner else
                      port + " did not come back within 10 s — check the "
                            "port name / rescan")}

@@ -2544,7 +2544,7 @@ LIVEBOOT = r"""
       <div class="frow">
         <div class="field"><label>pico port</label><select id="gc-port"><option>scanning…</option></select></div>
         <button class="btn" id="gc-ports-refresh" title="rescan serial ports">⟳ rescan</button>
-        <button class="btn" id="gc-flash" title="Flash firmware into the Pico 2 from the console: sends 'b' to the selected port (firmware BOOTSEL reboot), waits for the RP2350 drive, writes the .uf2 stored on this host (firmware/build/pwmvid.uf2 — build it on a workstation and scp it over), then reads the firmware banner back and shows it. The board reboots into the new firmware by itself.">⚡ Flash Pico 2</button>
+        <button class="btn" id="gc-flash" title="Flash firmware into the Pico / Pico 2 (RP2040 / RP2350) from the console: sends 'b' to the selected port (firmware BOOTSEL reboot), waits for the RPI-RP2 / RP2350 drive, writes the .uf2 stored on this host (firmware/build/pwmvid.uf2 — build it on a workstation and scp it over), then reads the firmware banner back and shows it. The board reboots into the new firmware by itself.">⚡ Flash Pico</button>
         <span class="note" id="gc-portnote"></span>
         <span class="note" id="gc-flashstate"></span>
         <div class="field"><label>Goldilocks window</label>
@@ -4514,6 +4514,16 @@ LIVEBOOT = r"""
       held;
     const shots = (j.stats && j.stats.shots) || [];
     if (j.adc && j.adc.present) adcKnown = true;
+    if (j.adc) {
+      // RP2040 port firmware: per-shot trace + rail sparkline, no live
+      // stream command. Hide the live-scope control instead of erroring;
+      // restore it if a firmware with S <hz> is flashed later.
+      const canStream = j.adc.stream !== false;
+      $("scope-start").style.display = canStream ? "" : "none";
+      $("scope-hz").style.display = canStream ? "" : "none";
+      if (adcKnown && !canStream) $("scope-note").textContent =
+        "this firmware has no live stream — per-shot trace only";
+    }
     if (shots.length || adcKnown) $("gc-scope-card").style.display = "";
     $("scope-wave").style.display = adcKnown ? "" : "none";
     $("scope-rail").style.display = adcKnown ? "" : "none";
@@ -4526,7 +4536,7 @@ LIVEBOOT = r"""
         drawWave(t);
         if (t && t.data && t.data.length) {
           const m = t.meta || {};
-          const dt = (m.sample_ns || 640) * (m.step || 1) / 1e9;
+          const dt = (m.sample_ns || 2000) * (m.step || 1) / 1e9;
           const n = t.data.length;
           const tend = m.t || (Date.now() / 1000 + liveSkew);
           for (let i = 0; i < n; i++)
@@ -4601,8 +4611,8 @@ LIVEBOOT = r"""
     const m = t.meta || {};
     $("scope-note").textContent = "last: shot " + m.shot + " · " + m.outcome +
       " · v=" + m.v + " mV · " +
-      Math.round(t.data.length * (m.step || 1) * (m.sample_ns || 640) / 1000) +
-      " µs window · " + Math.round(m.sample_ns || 640) + " ns/sample";
+      Math.round(t.data.length * (m.step || 1) * (m.sample_ns || 2000) / 1000) +
+      " µs window · " + Math.round(m.sample_ns || 2000) + " ns/sample";
     scopeLine($("scope-wave"), t.data, 0, 900, "#4ade80");
   }
   function drawShots(shots) {

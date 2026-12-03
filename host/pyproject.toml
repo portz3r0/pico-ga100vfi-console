@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "ga100vfi"
 version = "0.1.0"
-description = "RP2350 I2C voltage fault injection host client for GA100"
+description = "RP2040/RP2350 I2C voltage fault injection host client for GA100"
 requires-python = ">=3.10"
 dependencies = ["pyserial>=3.5"]
 

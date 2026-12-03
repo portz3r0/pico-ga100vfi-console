@@ -565,7 +565,8 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   owns the shared pico serial: starting a campaign stops it automatically
   (`campaign running — stop it first (shared serial)` if you try to start
   it during a campaign), and while a campaign runs the SAME canvas is fed
-  by the per-shot 240 ns traces with real timestamps (status pill
+  by the per-shot ADC traces with real timestamps (240 ns/sample on
+  RP2350, 2 µs/sample on RP2040) (status pill
   `campaign: per-shot trace feed (pick 1 s window)`); enabling the live
   scope auto-enables per-shot trace capture. Below it: the **per-shot NVVDD
   waveform** of the latest shot (`/api/adc/trace`, downsampled to ≤800
@@ -576,7 +577,11 @@ burn-on-goldilocks mode creates that state on the selected GPU.
   (live `nvvdd` polls every ~2 s while no campaign runs). The waveform and
   sparkline cards hide cleanly on stock firmware without the ADC (the
   firmware `v` banner must report `sample_ns=` or `nvvdd=`; the note then
-  says `no ADC in pico firmware — outcome strip only`).
+  says `no ADC in pico firmware — outcome strip only`). The live stream
+  needs the `S <hz>` firmware command, which the RP2040 port firmware
+  lacks: the console probes once, hides the live-scope control
+  (`this firmware has no live stream — per-shot trace only`) and keeps
+  the per-shot trace + idle sparkline, which work on that firmware.
 
 ### Drivers
 
@@ -1141,7 +1146,7 @@ unreadable the honest `BAR0 unreadable` error path is unchanged.
 | GET | `/api/adc` | idle capability probe: asks the pico firmware what it has (`v` banner → `sample_ns=` / `nvvdd=`); refuses to open the port while a campaign or stream owns it |
 | GET | `/api/adc/trace` | latest per-shot NVVDD trace: `meta` (`shot`, `outcome`, `v`, `sample_ns`, `step`, `t`) + downsampled ≤800 mV points (populated only with an ADC/DEBUG firmware and `trace` set) |
 | GET | `/api/adc/stream` | live oscilloscope ring poll (`since` cursor): returns `on`, `hz`, `seq`, `now` and `samples` (time/mV pairs; 130 s ring, thinned to ≤4000 points per response) |
-| POST | `/api/adc/stream_start` | start the live rail stream: opens the pico and sends the `S <hz>` firmware command (bench-local DEBUG-build extension), expects the `stream start` header, then pumps 16-bit LE samples into the ring; refuses while a campaign runs (`campaign running — stop it first (shared serial)`) |
+| POST | `/api/adc/stream_start` | start the live rail stream: opens the pico and sends the `S <hz>` firmware command (bench-local DEBUG-build extension; the RP2040 port firmware has no `S`, so the console probes once and returns `this pico firmware has no S <hz> live stream …` — per-shot trace and the idle sparkline still work), expects the `stream start` header, then pumps 16-bit LE samples into the ring; refuses while a campaign runs (`campaign running — stop it first (shared serial)`) |
 | POST | `/api/adc/stream_stop` | stop the stream (sends `s`, closes the port) |
 | POST | `/api/glitch/start` | start campaign (`bdf`, `mode: classify\|burn`, `adaptive`, `min_v`/`max_v`, records, `no_revert` — default **true**: a Goldilocks result holds the window open; `trace` — per-shot rail ADC capture for the rail scope (silently skipped when the firmware reports no ADC; the live oscilloscope sets it automatically); `ack_uncertain`) |
 | POST | `/api/glitch/stop` | stop campaign |
@@ -1155,7 +1160,7 @@ unreadable the honest `BAR0 unreadable` error path is unchanged.
 | POST | `/api/arm` | `{phrase: "BURN", bdf?, dump?}` → 120 s token **gated on the target GPU's Goldilocks state** (body `bdf` else `effective_bdf`; same 4-check pure-read as `/api/gpus`) **and on the identity gate** (serial readable + live die-ID rows 8–15 match `dump` — a dumps-relative dir, else the newest same-serial dump; see "Dump identity"): not Goldilocks → error `GPU <bdf> is not Goldilocks — failing: <checks>`, no token; identity failure → error `identity gate: …`, no token; success adds `bdf` + `checks` dict + `die_id` verdict |
 | POST | `/api/burn/queue_start` | **atomic arm + burn-campaign start in ONE request** (the arm→start TTL race cannot lose the window): `{records[], <same glitch params as /api/glitch/start>, dump?}` — refuses an empty queue (`queue is empty — queue records first …`) before any gate; then calls `/api/arm`'s path (Goldilocks 4-check + identity gate, mints the token — errors propagate verbatim) and `glitch_start` in `mode: burn` with the fresh token (its record validation, placement policy and identity re-check unchanged). Returns `{started, records, token_ttl, token}` or the precise gate error. GUI: **⚡ Arm & burn queue (N)** |
 | POST | `/api/dumps/dedupe` | `{apply?}` — drop saved dumps whose **fuse content** is identical to another dump of the same card: same serial + same rows dict (timestamps/dmesg/lspci ignored). Each identical group keeps its **oldest** dump; anything different — one differing row, another card's serial, a dump without a rows dict — is kept. Dry-run by default; `apply: true` deletes. Never touches `stock.json`; the die-ID gate still resolves (the kept dump carries the same rows). GUI: **Dedupe** button in the Saved dumps picker (dry-run panel → confirm) |
-| POST | `/api/pico/flash` | `{port?, uf2?}` — flash firmware into the Pico 2 from the console: sends `b` to the pico port (the firmware's own BOOTSEL reboot; skipped when a BOOTSEL drive is already up), waits for the RP2350/RPI-RP2 mass-storage, mounts it, copies the `.uf2` (drive auto-detaches, board reboots), then **reads the firmware banner back** over the port and reports `fw_marker`. The console host needs no toolchain — build the `.uf2` on a workstation and drop it at `<repo>/firmware/build/pwmvid.uf2` (or the state dir); `uf2` overrides the path. GUI: **⚡ Flash Pico 2** button next to the pico port dropdown |
+| POST | `/api/pico/flash` | `{port?, uf2?}` — flash firmware into the Pico / Pico 2 (RP2040 / RP2350) from the console: sends `b` to the pico port (the firmware's own BOOTSEL reboot; skipped when a BOOTSEL drive is already up), waits for the RP2350/RPI-RP2 mass-storage, mounts it, copies the `.uf2` (drive auto-detaches, board reboots), then **reads the firmware banner back** over the port and reports `fw_marker`. The console host needs no toolchain — build the `.uf2` on a workstation and drop it at `<repo>/firmware/build/pwmvid.uf2` (or the state dir); `uf2` overrides the path. GUI: **⚡ Flash Pico** button next to the pico port dropdown |
 | GET | `/api/driver` | driver state |
 | POST | `/api/driver/op` | `blacklist\|unblacklist\|load\|unload` (`blacklist`/`unload` need `confirm: true`) |
 | GET | `/api/vbios/list` | VBIOS flash card state: `roms[]` (`path`/`size`/`md5`) in `rom_dir`, `backups[]` (`name`/`md5`/`when`, newest first, from `<state-dir>/vbios-backups/`), `driver` summary (`bdf`/`bound`/`loaded` — nvidia module load state), `nvflash` resolution (`found`/`path`/`version`/`md5`; version never executed in mock), `campaign_running` |
@@ -1324,7 +1329,7 @@ mock server):
 
 | Symptom | Meaning / fix |
 |---|---|
-| Campaign log: `rail trace requested but firmware reports no ADC — skipped` | The flashed pico firmware has no debug ADC — the rail scope keeps the outcome strip only; flash the DEBUG build for waveforms. |
+| Campaign log: `rail trace requested but firmware reports no ADC — skipped` | The flashed pico firmware has no ADC — the rail scope keeps the outcome strip only; flash the DEBUG build (or `-DNVVDD_ADC=ON`) for waveforms. On RP2040 the trace runs at ~500 kSa/s (2 µs/sample); on RP2350 debug builds ~4.17 MSa/s (240 ns/sample). |
 | Live scope error: `campaign running — stop it first (shared serial)` | The streamer and campaigns share the pico serial; stop the campaign (the stream also stops automatically when a campaign starts). |
 | Page won't load right after boot | The service starts with the network; give it a few seconds. `systemctl status ga100-fuse-view` if it persists. |
 | Live pill: `driver '<driver>' bound — raw BAR0 live view disabled (Drivers tab -> Unload nvidia stack to resume)` | Working as designed — raw BAR0 reads can wedge GSP while the driver is bound. Drivers tab → **Unload nvidia stack**, or use the guarded capture. |
