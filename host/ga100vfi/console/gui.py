@@ -5776,8 +5776,13 @@ LIVEBOOT = r"""
       `<span class="note mono">updated ${esc(j.ts)}</span></div>`;
     $("hbm-stacks").innerHTML = (j.stacks || []).map(s => {
       const [col, lbl] = HBMST[s.state] || HBMST.harvested;
+      const dead = new Set(s.dead_fbps || []);
+      const fbpTags = (s.fbp || []).map(f =>
+        `<span style="color:${dead.has(f) ? "var(--bad,#f88)" : "inherit"}"` +
+        ` title="FBP${f}${dead.has(f) ? " defective" : " ok"}">FBP${f}` +
+        `${dead.has(f) ? "✗" : "✓"}</span>`).join(" · ");
       return `<div class="card stat" style="border-left:3px solid ${col}">` +
-        `<div class="k">stack ${esc(s.letter)} <span class="mono">FBP ${s.fbp[0]}·${s.fbp[1]}</span></div>` +
+        `<div class="k">stack ${esc(s.letter)} <span class="mono">${fbpTags}</span></div>` +
         `<div class="v" style="color:${col}">${lbl}` +
         (s.temp != null ? ` · ${s.temp}°C` : "") + `</div>` +
         `<div class="note mono">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}` +

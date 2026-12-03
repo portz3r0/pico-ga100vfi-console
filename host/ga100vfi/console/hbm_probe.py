@@ -152,7 +152,9 @@ def collect(rd, bdf, smi):
             state = "active" if not dead_f else "degraded"
         stacks.append({"letter": letter, "fbp": [f0, f1], "state": state,
                        "temp": temp, "live_fbpas": live_f,
-                       "dead_fbpas": dead_f})
+                       "dead_fbpas": dead_f,
+                       # FBPA f belongs to FBP f//2 — name the dead FBP
+                       "dead_fbps": sorted({f // 2 for f in dead_f})})
 
     def fbp_state(f):
         if fbp_def >> f & 1:
