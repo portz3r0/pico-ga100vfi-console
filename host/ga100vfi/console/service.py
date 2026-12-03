@@ -134,6 +134,7 @@ from .. import guarded as gd
 from ..bar0 import Bar0, brd_serial, ensure_mem_decode
 from ..version import version_info
 from .gui import STUB, build_html, load_dump
+from . import hbm_probe
 
 # DNS-rebinding / CSRF guards: the Host must be localhost or an IP literal
 # (a rebound domain resolves to this host but keeps its own name in Host),
@@ -6179,6 +6180,9 @@ class Handler(BaseHTTPRequestHandler):
                                            default=str), "application/json")
             elif path == "/api/gpu":
                 self._send(200, json.dumps(gpu_info(qs.get("bdf")),
+                                           default=str), "application/json")
+            elif path == "/api/hbm":
+                self._send(200, json.dumps(hbm_probe.hbm_info(qs.get("bdf")),
                                            default=str), "application/json")
             elif path == "/api/dmesg":
                 self._send(200, json.dumps(

@@ -537,6 +537,8 @@ HTML = r"""<!DOCTYPE html>
             aria-selected="false" tabindex="-1" data-tab="drivers">Drivers</button>
     <button class="tab" role="tab" id="tabbtn-gpu" aria-controls="tab-gpu"
             aria-selected="false" tabindex="-1" data-tab="gpu">GPU Info</button>
+    <button class="tab" role="tab" id="tabbtn-hbm" aria-controls="tab-hbm"
+            aria-selected="false" tabindex="-1" data-tab="hbm">HBM Topology</button>
   </nav>
   <main class="content">
   <section id="tab-explorer" class="tabpane on" role="tabpanel" aria-labelledby="tabbtn-explorer">
@@ -609,6 +611,9 @@ HTML = r"""<!DOCTYPE html>
   </section>
   <section id="tab-gpu" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-gpu">
     <div class="card"><div class="note">GPU info is available in live mode.</div></div>
+  </section>
+  <section id="tab-hbm" class="tabpane" role="tabpanel" aria-labelledby="tabbtn-hbm">
+    <div class="card"><div class="note">HBM topology is available in live mode.</div></div>
   </section>
   </main>
   <aside class="siderail" id="siderail">__LIVEBAR__</aside>
@@ -1773,7 +1778,7 @@ fetchStock();
 wireRowBtns();
 renderAll();
 const initialTab = (location.hash || "").replace("#", "");
-if (["glitch", "drivers", "gpu"].includes(initialTab)) switchTab(initialTab);
+if (["glitch", "drivers", "gpu", "hbm"].includes(initialTab)) switchTab(initialTab);
 
 // Frozen tab bar: publish the sticky container's height as --sticktop so the
 // sticky side rails park below it instead of overlapping. Feature-checked —
@@ -5719,9 +5724,90 @@ LIVEBOOT = r"""
   $("gmon-clear").onclick = () => { gmonHist.length = 0; gmonRender(); };
   renderGpu();
 
+  // ---------- HBM topology pane (read-only: fuse shadows + CFG1 map) ----------
+  $("tab-hbm").innerHTML = `
+    <div class="card" id="hbm-head"><div class="note">loading…</div></div>
+    <div class="card" style="margin-top:12px"><h3>HBM stacks
+      <span class="note">(GA100 FBPA→stack map; liveness from the self-describing
+      CFG1 unicast map, dark slots classified by the OPT_FBP fuses; temps are the
+      FB Falcon's own latched HBM polls)</span></h3>
+      <div id="hbm-stacks" class="grid"></div></div>
+    <div class="card" style="margin-top:12px"><h3>GPCs <span class="note">(TPC
+      present / 8; colored by the GPC fuses)</span></h3>
+      <div id="hbm-gpcs" class="grid"></div></div>
+    <div class="card" style="margin-top:12px"><h3>Card facts</h3>
+      <div id="hbm-facts" class="grid"></div></div>
+    <div class="note" style="margin-top:8px">legend:
+      <span style="color:var(--ok,#7d7)">■ active</span>
+      <span style="color:var(--muted,#8aa)">■ harvested / fused off</span>
+      <span style="color:var(--bad,#f88)">■ defective</span>
+      — pure reads, safe with the miner running; stack identity
+      (vendor/density/serial) needs the DEVICE_ID sweep, which writes.</div>`;
+  let hbmTimer = null;
+  const HBMST = {active: ["var(--ok,#7d7)", "active"],
+                 harvested: ["var(--muted,#8aa)", "harvested"],
+                 defective: ["var(--bad,#f88)", "defective"]};
+  async function renderHbm() {
+    const sel = selBdf();
+    let j;
+    try {
+      j = await jget("/api/hbm" + (sel ? "?bdf=" + encodeURIComponent(sel) : ""));
+    } catch (e) {
+      $("hbm-head").innerHTML = `<div class="warn">/api/hbm: ${esc(String(e))}</div>`;
+      return;
+    }
+    if (j.error) {
+      $("hbm-head").innerHTML = `<div class="warn">${esc(j.error)}</div>` +
+        (j.tried ? `<div class="note mono">${esc(j.tried.join(" · "))}</div>` : "");
+      $("hbm-stacks").innerHTML = ""; $("hbm-gpcs").innerHTML = "";
+      $("hbm-facts").innerHTML = "";
+      return;
+    }
+    const sm = j.smi || {};
+    $("hbm-head").innerHTML =
+      `<div class="flexline" style="margin:0">` +
+      `<b class="mono">${esc(j.bdf)}</b>` +
+      (j.ga100 ? ` <span class="tag">GA100 · chipid ${esc((j.chipid >>> 0).toString(16))}</span>`
+               : ` <span class="warn">not GA100 (chipid ${esc((j.chipid >>> 0).toString(16))})</span>`) +
+      (sm.name ? ` <span class="ok">${esc(sm.name)}</span>` : "") +
+      `<span class="tag">reads via ${esc(j.source)}</span>` +
+      `<span class="note mono">updated ${esc(j.ts)}</span></div>`;
+    $("hbm-stacks").innerHTML = (j.stacks || []).map(s => {
+      const [col, lbl] = HBMST[s.state] || HBMST.harvested;
+      return `<div class="card stat" style="border-left:3px solid ${col}">` +
+        `<div class="k">stack ${esc(s.letter)} <span class="mono">FBP ${s.fbp[0]}·${s.fbp[1]}</span></div>` +
+        `<div class="v" style="color:${col}">${lbl}` +
+        (s.temp != null ? ` · ${s.temp}°C` : "") + `</div>` +
+        `<div class="note mono">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}</div></div>`;
+    }).join("");
+    $("hbm-gpcs").innerHTML = Array.from({length: 8}, (_, i) => {
+      const st = (j.gpc_def >> i) & 1 ? "defective"
+               : (j.gpc_dis >> i) & 1 ? "harvested" : "active";
+      const [col, lbl] = HBMST[st];
+      return `<div class="card stat" style="border-left:3px solid ${col}">` +
+        `<div class="k">GPC ${i}</div><div class="v mono">${j.tpc[i]}/8 TPC</div>` +
+        (st !== "active" ? `<div class="note" style="color:${col}">${lbl}</div>` : "") +
+        `</div>`;
+    }).join("");
+    const facts = [
+      ["live FBPAs", `${(j.live_fbpas || []).length} / 24`],
+      ["HBM (nvidia-smi)", sm.mem_total_mib ? `${(sm.mem_total_mib / 1024).toFixed(0)} GiB` : "—"],
+      ["SMs present", (j.tpc || []).reduce((a, b) => a + b, 0) * 2 + " / 128"],
+      ["PCIe lanes (fuses)", `${j.pcie_lanes_on} / 16`],
+      ["Gen3 disable fuse", j.gen3_dis ? "SET" : "clear"],
+      ["NVLink fuses", `dis 0x${(j.nvl_dis >>> 0).toString(16)} · def 0x${(j.nvl_def >>> 0).toString(16)}`],
+      ["FBP fuses", `dis 0x${(j.fbp_dis >>> 0).toString(16)} · def 0x${(j.fbp_def >>> 0).toString(16)}`],
+    ];
+    $("hbm-facts").innerHTML = facts.map(([k, v]) =>
+      `<div class="card stat"><div class="k">${k}</div><div class="v mono">${esc(v)}</div></div>`).join("");
+  }
+  function hbmStart() { if (!hbmTimer) { renderHbm(); hbmTimer = setInterval(renderHbm, 10000); } }
+
   window.__onTabChange = name => {
     if (gmonTimer) { clearInterval(gmonTimer); gmonTimer = null; }
+    if (hbmTimer) { clearInterval(hbmTimer); hbmTimer = null; }
     if (name === "gpu") { renderGpu(); gmonStart(); }
+    if (name === "hbm") { hbmStart(); }
     if (name === "glitch") { loadLayout(); loadGpus(); }
   };
 
