@@ -534,6 +534,36 @@ GFW-dead; when the driver module is absent the console skips nvidia-smi
 entirely — `driver not loaded — nvidia-smi skipped` (NVML would auto-load the
 driver back, undoing a deliberate unload) — and shows lspci only.
 
+### HBM Topology
+
+![HBM Topology tab](images/console-hbm.png)
+
+The live HBM/GPC die map of the GA100 — it **never writes a register**, so
+you can watch it while the card mines. Refreshes every 2 s while the tab is
+open (and pauses when the browser tab is hidden).
+
+- **Stack boxes** (A, B, E on the left; C, D, F on the right — the real
+  GA100 floorplan): each shows its two FBPs with ✓/✗, the stack state, the
+  HBM temperature from the memory controller's own latched sensor poll, and
+  which FBPAs are live or dead. States: **active** (all FBPAs up),
+  **degraded** (one FBP pair of the stack is dead — the dead FBP is named,
+  e.g. `FBP0✗ · FBP2✓`; harvest patterns differ per card), **harvested**
+  (SKU-disabled by fuse) and **defective** (dead silicon).
+- **GPC grid**: `TPC n/8` per GPC with eight cells each — green = live,
+  red = dead TPC.
+- **Bottom strip**: PCIe lane fingers + negotiated gen×width + live TX/RX
+  throughput, GPU/MEM utilisation bars, power draw vs limit, HBM average
+  temperature, the capacity line (`FBPA · GiB · SM · CUDA`) and the raw fuse
+  register row.
+- **Identity rows** (vendor/density/serial) appear only when the HBM
+  `DEVICE_ID` sweep actually returned data — the sweep needs register
+  writes that stock drivers drop, so on those drivers the boxes simply
+  don't show the row.
+- Needs the `gpcprobe.ko` BAR0 reader loaded while the nvidia driver is
+  bound (see [CONSOLE.md](CONSOLE.md#hbm-topology)); with the driver
+  unbound it reads `resource0` directly. Method & decoder:
+  [matstatman/hbmmon](https://github.com/matstatman/hbmmon) (MIT).
+
 ## 5. Guard chain
 
 Every row below is enforced in the current code (audit with file:line in

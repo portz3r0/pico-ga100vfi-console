@@ -5735,7 +5735,11 @@ LIVEBOOT = r"""
       (vendor/density/serial) shows here when readable — it needs the DEVICE_ID
       sweep, whose writes the stock driver drops.)</span></h3>
       <div id="hbm-die"></div>
-      <div id="hbm-strip" style="margin-top:10px"></div></div>
+      <div id="hbm-strip" style="margin-top:10px"></div>
+      <div class="note" style="margin-top:8px">method &amp; live-hardware decoding by
+        <a href="https://github.com/matstatman/hbmmon" target="_blank" rel="noopener"><b>matstatman/hbmmon</b></a>
+        (MIT) — its CFG1/OPT_FBP topology method, FB Falcon temperature polls and
+        vendored decoder; console integration &amp; UI by the fuse console.</div></div>
     <div class="note" style="margin-top:8px">legend:
       <span style="color:var(--ok,#7d7)">■ active</span>
       <span style="color:#e6a23c">■ degraded (one FBP pair of the stack dead)</span>

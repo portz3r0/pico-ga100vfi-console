@@ -606,6 +606,51 @@ undo a deliberate unload.
 
 ![GPU Info tab](images/console-gpu.png)
 
+### HBM Topology
+
+A live, **read-only** HBM/GPC die map of the GA100 — zero register writes,
+so it runs while the miner runs. Polls every 2 s while the tab is visible.
+
+- **Die map** — the GA100 floorplan: six stack boxes (A, B, E | C, D, F)
+  flanking the 2×4 GPC grid. Stack boxes show FBP liveness (`FBP0✗ · FBP2✓`),
+  state, stack temperature (the FB Falcon's own latched HBM poll) and the
+  live/dead FBPAs. GPC boxes show `TPC n/8` plus eight cells — green live,
+  red dead (the TPC status word is a remove-only bitmask of DEAD TPCs).
+- **Liveness ground truth** is the self-describing CFG1 unicast map: each
+  FBPA's unicast aperture (`0x900000 + f·0x4000 + 0x204`) answers with its
+  config word or `0xBADF…` when the unit is dark. The OPT_FBP fuse words
+  only classify *why* a slot is dark (harvested vs defective). A stack that
+  lost ONE of its two FBP pairs is **degraded**, not active — and the dead
+  FBP is named: harvest patterns differ per die (one card loses FBP 6+11,
+  its neighbour 0+3, both still 20/24 FBPA = 80 GiB).
+- **Live strip** — PCIe lane fingers + gen×width + TX/RX throughput, GPU/MEM
+  utilisation bars, PWR draw/limit bar, HBM avg temp, capacity line
+  (`20/24 FBPA · 80/96 GiB · 126/128 SM · 8064/8192 CUDA`) and the fuse
+  register row (FBP/GPC/NVLink dis+def, lane fuses, Gen3).
+- **Stack identity** (vendor / density / height / ECC / date / serial) comes
+  from the 82-bit HBM `DEVICE_ID` read through the I1500 debug bridge — that
+  sweep WRITES the INSTR/MODE control registers, and stock GSP drivers
+  source-drop those writes (every capture reports DROPPED). The identity row
+  appears in a stack box only when a decode actually exists.
+- **Requirements** — with the nvidia driver bound, reads go through
+  `/dev/gpcprobe` (`gpcprobe.ko` from
+  [matstatman/hbmmon](https://github.com/matstatman/hbmmon), patched to take
+  explicit `bar0s=`/`bdfs=` module params — kernels with an unhealthy PCI
+  device klist oops on any `for_each_pci_dev` walk, so the module must not
+  enumerate). Load with `load-gpcprobe.sh`: BAR addresses come from PCI
+  config space via `setpci` (works driver-bound; sysfs `resource0` is zeroed
+  by the driver). Driver unbound → the tab falls back to `resource0` mmap.
+  On a rig, persist with a oneshot unit (`Before=fuse-console`, idempotent).
+- **API** — `GET /api/hbm?bdf=` returns the full JSON: `stacks[]` (state,
+  temp, `live_fbpas`, `dead_fbpas`, `dead_fbps`, `identity`), `tpc` +
+  `tpc_live`, fuse words, `live_fbpas`, `chipid`, `ga100`, `stats`
+  (nvidia-smi temps/util/power/link/throughput).
+
+*Method and vendored decoder: [matstatman/hbmmon](https://github.com/matstatman/hbmmon)
+(MIT) — HBM facts derived from live hardware, not hardcoded.*
+
+![HBM Topology tab](images/console-hbm.png)
+
 ## The end-to-end unlock workflow
 
 The whole chase, in the order that actually works:

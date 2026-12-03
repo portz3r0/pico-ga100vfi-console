@@ -44,16 +44,29 @@ sudo python3 -m ga100vfi.console --port 8790
 | ![Fuse Explorer tab](docs/images/console-explorer.png) | ![Glitch & Burn tab](docs/images/console-glitch-burn.png) |
 | **Drivers** | **GPU Info** |
 | ![Drivers tab](docs/images/console-drivers.png) | ![GPU Info tab](docs/images/console-gpu.png) |
+| **HBM Topology** (live die map, miner-safe) | |
+| ![HBM Topology tab](docs/images/console-hbm.png) | Live HBM/GPC topology derived from the hardware — see [docs/CONSOLE.md](docs/CONSOLE.md#hbm-topology) |
 
 *Console screenshots were captured from the current (v35) console UI in
 mock mode — a recorded, representative fuse dump served to the UI, no
 burns and no bench access during capture; card serials and home paths
 are scrubbed at the network layer before render.*
 
-- Four tabs — **Fuse Explorer** (pure-read live poll with a change feed, full
+- Five tabs — **Fuse Explorer** (pure-read live poll with a change feed, full
   488-row dumps, GPC/FBP topology, FF-record decode), **Glitch & Burn**,
-  **Drivers**, **GPU Info** — in a frozen topbar + vertical tab rail +
-  right status rail layout (collapses to stacked rows on narrow windows)
+  **Drivers**, **GPU Info**, **HBM Topology** — in a frozen topbar + vertical
+  tab rail + right status rail layout (collapses to stacked rows on narrow
+  windows)
+- **HBM Topology tab** — live GA100 die map that runs while the miner runs
+  (zero register writes): stack boxes with FBP-level liveness from the
+  self-describing CFG1 unicast map (active / degraded / harvested /
+  defective — the dead FBP inside a stack is named), FB Falcon HBM temps,
+  per-GPC TPC cells from the remove-only dead bitmask, PCIe lane fingers +
+  throughput, power, utilisation bars and the fuse register row. The method
+  and vendored decoder are [matstatman/hbmmon](https://github.com/matstatman/hbmmon)
+  (MIT); stack identity (vendor/density/serial) appears once the DEVICE_ID
+  sweep writes survive the driver
+  ([docs/CONSOLE.md](docs/CONSOLE.md#hbm-topology))
 - Unlock-goal interpretation: **DEFECTIVE** comes from the FF-region fuse
   words (permanent dead silicon), the runtime/SKU disable words are *not*
   defects; the TPC map shows `SM now`, the **fuse ceiling** and the
@@ -428,3 +441,10 @@ The Fuse Console, its GUI and the unlock work in this fork are maintained by
 you can buy me a coffee:
 
 <a href="https://buymeacoffee.com/razk"><img src="https://www.buymeacoffee.com/assets/img/custom_images/yellow_img.png" alt="Support the Project" width="180"></a>
+
+The **HBM Topology** feature stands on the shoulders of
+[matstatman/hbmmon](https://github.com/matstatman/hbmmon) (MIT): the live
+HBM-facts-from-hardware method — CFG1 unicast liveness, OPT_FBP harvested-vs-
+defective classification, FB Falcon temperature polls, 82-bit DEVICE_ID
+decoding — plus the vendored `hbmmap`/`hbmmon` modules and the `gpcprobe.ko`
+BAR0 reader are his work.
