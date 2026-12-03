@@ -5727,44 +5727,20 @@ LIVEBOOT = r"""
   // ---------- HBM topology pane (read-only: fuse shadows + CFG1 map) ----------
   $("tab-hbm").innerHTML = `
     <div class="card" id="hbm-head"><div class="note">loading…</div></div>
-    <div class="card" style="margin-top:12px"><h3>Die map <span class="note">(hbmmon
-      frame — FBP/stack layout with DEVICE_ID fields when swept, GPC grid with diode
-      temps, PCIe lanes + throughput, power, utilisation; pure reads)</span></h3>
-      <pre id="hbm-frame" style="font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;line-height:1.12;overflow-x:auto;margin:0;white-space:pre"></pre></div>
-    <div class="card" style="margin-top:12px"><h3>HBM stacks
-      <span class="note">(GA100 FBPA→stack map; liveness from the self-describing
-      CFG1 unicast map, dark slots classified by the OPT_FBP fuses; temps are the
-      FB Falcon's own latched HBM polls)</span></h3>
-      <div id="hbm-stacks" class="grid"></div></div>
-    <div class="card" style="margin-top:12px"><h3>GPCs <span class="note">(TPC
-      present / 8; colored by the GPC fuses)</span></h3>
-      <div id="hbm-gpcs" class="grid"></div></div>
-    <div class="card" style="margin-top:12px"><h3>Card facts</h3>
-      <div id="hbm-facts" class="grid"></div></div>
+    <div class="card" style="margin-top:12px"><h3>Die map
+      <span class="note">(GA100 floorplan — stack boxes with FBP liveness from the
+      CFG1 unicast map + OPT_FBP fuses and the FB Falcon's latched HBM temps; GPC
+      grid from the TPC status + GPC fuses; link, power and utilisation live from
+      nvidia-smi. Pure reads, safe with the miner running. Stack identity
+      (vendor/density/serial) needs the DEVICE_ID sweep, which writes.)</span></h3>
+      <div id="hbm-die"></div>
+      <div id="hbm-strip" style="margin-top:10px"></div></div>
     <div class="note" style="margin-top:8px">legend:
       <span style="color:var(--ok,#7d7)">■ active</span>
       <span style="color:#e6a23c">■ degraded (one FBP pair of the stack dead)</span>
       <span style="color:var(--muted,#8aa)">■ harvested / fused off</span>
-      <span style="color:var(--bad,#f88)">■ defective</span>
-      — pure reads, safe with the miner running; stack identity
-      (vendor/density/serial) needs the DEVICE_ID sweep, which writes.</div>`;
+      <span style="color:var(--bad,#f88)">■ defective</span></div>`;
   let hbmTimer = null;
-  // hbmmon Canvas palette (hbmmap.PAL) -> css colors
-  const ANSI = {"32":"#6c6","1;32":"#8f8","33":"#cc6","1;33":"#ee8",
-                "31":"#e66","1;31":"#f88","2;37":"#778","36":"#6cc",
-                "1;36":"#8ee","34":"#69c","1;34":"#8bd","35":"#c6c",
-                "1;35":"#e8e","1;37":"#ddd"};
-  function ansi2html(s) {
-    const toks = s.split(/\x1b\[([0-9;]*)m/);
-    let out = "", col = "";
-    for (let i = 0; i < toks.length; i += 2) {
-      out += col ? `<span style="color:${col}">${esc(toks[i])}</span>`
-                 : esc(toks[i]);
-      const c = toks[i + 1];
-      if (c !== undefined) col = c === "0" ? "" : (ANSI[c] || col);
-    }
-    return out;
-  }
   const HBMST = {active: ["var(--ok,#7d7)", "active"],
                  degraded: ["#e6a23c", "degraded"],
                  harvested: ["var(--muted,#8aa)", "harvested"],
@@ -5781,11 +5757,10 @@ LIVEBOOT = r"""
     if (j.error) {
       $("hbm-head").innerHTML = `<div class="warn">${esc(j.error)}</div>` +
         (j.tried ? `<div class="note mono">${esc(j.tried.join(" · "))}</div>` : "");
-      $("hbm-stacks").innerHTML = ""; $("hbm-gpcs").innerHTML = "";
-      $("hbm-facts").innerHTML = "";
+      $("hbm-die").innerHTML = ""; $("hbm-strip").innerHTML = "";
       return;
     }
-    const sm = j.smi || {};
+    const sm = j.smi || {}, st = j.stats || {};
     $("hbm-head").innerHTML =
       `<div class="flexline" style="margin:0">` +
       `<b class="mono">${esc(j.bdf)}</b>` +
@@ -5794,44 +5769,71 @@ LIVEBOOT = r"""
       (sm.name ? ` <span class="ok">${esc(sm.name)}</span>` : "") +
       `<span class="tag">reads via ${esc(j.source)}</span>` +
       `<span class="note mono">updated ${esc(j.ts)}</span></div>`;
-    $("hbm-frame").innerHTML = j.frame
-      ? ansi2html(j.frame)
-      : `<span class="note">${esc(j.frame_err || "no frame")}</span>`;
-    $("hbm-stacks").innerHTML = (j.stacks || []).map(s => {
+    const byL = Object.fromEntries((j.stacks || []).map(s => [s.letter, s]));
+    const stackBox = L => {
+      const s = byL[L]; if (!s) return "";
       const [col, lbl] = HBMST[s.state] || HBMST.harvested;
       const dead = new Set(s.dead_fbps || []);
       const fbpTags = (s.fbp || []).map(f =>
-        `<span style="color:${dead.has(f) ? "var(--bad,#f88)" : "inherit"}"` +
-        ` title="FBP${f}${dead.has(f) ? " defective" : " ok"}">FBP${f}` +
+        `<span style="color:${dead.has(f) ? "var(--bad,#f88)" : "inherit"}">FBP${f}` +
         `${dead.has(f) ? "✗" : "✓"}</span>`).join(" · ");
-      return `<div class="card stat" style="border-left:3px solid ${col}">` +
-        `<div class="k">stack ${esc(s.letter)} <span class="mono">${fbpTags}</span></div>` +
-        `<div class="v" style="color:${col}">${lbl}` +
-        (s.temp != null ? ` · ${s.temp}°C` : "") + `</div>` +
-        `<div class="note mono">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}` +
-        (s.dead_fbpas && s.dead_fbpas.length ? ` · dead ${s.dead_fbpas.join(",")}` : "") +
-        `</div></div>`;
-    }).join("");
-    $("hbm-gpcs").innerHTML = Array.from({length: 8}, (_, i) => {
-      const st = (j.gpc_def >> i) & 1 ? "defective"
+      return `<div style="border:1px solid ${col};border-radius:8px;padding:7px 10px;margin-bottom:8px">` +
+        `<div class="mono" style="font-size:11px">${fbpTags}</div>` +
+        `<div style="color:${col};font-weight:600">stack ${L}` +
+        (s.temp != null ? ` · ${s.temp}°C` : "") +
+        ` <span style="font-weight:400;font-size:11px">${lbl}</span></div>` +
+        `<div class="note mono" style="font-size:10.5px">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}` +
+        (s.dead_fbpas && s.dead_fbpas.length ? ` · dead ${s.dead_fbpas.join(",")}` : "") + `</div>` +
+        `<div class="note" style="font-size:10.5px">identity ? — needs DEVICE_ID sweep</div></div>`;
+    };
+    const gpcBox = i => {
+      const gs = (j.gpc_def >> i) & 1 ? "defective"
                : (j.gpc_dis >> i) & 1 ? "harvested" : "active";
-      const [col, lbl] = HBMST[st];
-      return `<div class="card stat" style="border-left:3px solid ${col}">` +
-        `<div class="k">GPC ${i}</div><div class="v mono">${j.tpc_live[i]}/8 TPC</div>` +
-        (st !== "active" ? `<div class="note" style="color:${col}">${lbl}</div>` : "") +
-        `</div>`;
-    }).join("");
-    const facts = [
-      ["live FBPAs", `${(j.live_fbpas || []).length} / 24`],
-      ["HBM (nvidia-smi)", sm.mem_total_mib ? `${(sm.mem_total_mib / 1024).toFixed(0)} GiB` : "—"],
-      ["SMs present", (j.tpc_live || []).reduce((a, b) => a + b, 0) * 2 + " / 128"],
-      ["PCIe lanes (fuses)", `${j.pcie_lanes_on} / 16`],
-      ["Gen3 disable fuse", j.gen3_dis ? "SET" : "clear"],
-      ["NVLink fuses", `dis 0x${(j.nvl_dis >>> 0).toString(16)} · def 0x${(j.nvl_def >>> 0).toString(16)}`],
-      ["FBP fuses", `dis 0x${(j.fbp_dis >>> 0).toString(16)} · def 0x${(j.fbp_def >>> 0).toString(16)}`],
-    ];
-    $("hbm-facts").innerHTML = facts.map(([k, v]) =>
-      `<div class="card stat"><div class="k">${k}</div><div class="v mono">${esc(v)}</div></div>`).join("");
+      const [col, lbl] = HBMST[gs];
+      return `<div style="border:1px solid ${gs === "active" ? "var(--border,#333)" : col};border-radius:6px;padding:4px 8px">` +
+        `<span class="mono">G${i}</span> <span class="mono" style="color:${col}">TPC ${j.tpc_live[i]}/8</span>` +
+        (gs !== "active" ? ` <span style="color:${col};font-size:10.5px">${lbl}</span>` : "") + `</div>`;
+    };
+    const temps = (j.stacks || []).map(s => s.temp).filter(t => t != null);
+    const hbmAvg = temps.length ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(0) : null;
+    const smN = (j.tpc_live || []).reduce((a, b) => a + b, 0) * 2;
+    const liveN = (j.live_fbpas || []).length;
+    const gib = sm.mem_total_mib ? sm.mem_total_mib / 1024 : null;
+    const phys = gib && liveN ? (24 * gib / liveN).toFixed(0) : null;
+    $("hbm-die").innerHTML =
+      `<div style="display:grid;grid-template-columns:1fr 1.35fr 1fr;gap:10px;align-items:start">` +
+      `<div>${["A", "B", "E"].map(stackBox).join("")}</div>` +
+      `<div style="border:1px solid var(--border,#333);border-radius:8px;padding:8px 10px">` +
+        `<div class="flexline" style="margin:0 0 6px"><b class="mono" style="color:#6cc">GA100 · chipid ${esc((j.chipid >>> 0).toString(16))}</b>` +
+        `<span class="mono">GPU ${st.gpu_t != null ? st.gpu_t + "°C" : "—"}</span></div>` +
+        `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">` +
+        [0, 4, 1, 5, 2, 6, 3, 7].map(gpcBox).join("") + `</div></div>` +
+      `<div>${["C", "D", "F"].map(stackBox).join("")}` +
+        `<div style="border:1px solid var(--border,#333);border-radius:8px;padding:7px 10px">` +
+        `<div class="k">power</div><div class="v mono">${st.pwr != null ? st.pwr.toFixed(1) : "—"} / ${st.pwr_lim != null ? st.pwr_lim.toFixed(0) : "—"} W</div>` +
+        (st.pwr != null && st.pwr_lim ? hbar(st.pwr, st.pwr_lim, "#6c6") : "") +
+        `</div></div></div>`;
+    const w = st.pcie_w || 0, wmax = st.pcie_w_max || 16;
+    const lanes = Array.from({length: 16}, (_, i) =>
+      `<span style="display:inline-block;width:7px;height:12px;margin-right:2px;border-radius:1px;background:${i < w ? "#cc6" : "var(--border,#333)"}"></span>`).join("");
+    const barRow = (lbl, pct, col, extra) =>
+      `<span style="display:inline-flex;align-items:center;gap:6px"><span class="note">${lbl}</span>` +
+      hbar(pct, 100, col) + `<span class="mono" style="font-size:11px">${pct != null ? pct + "%" : "—"}${extra || ""}</span></span>`;
+    $("hbm-strip").innerHTML =
+      `<div style="display:flex;flex-wrap:wrap;gap:16px;align-items:center">` +
+      `<span style="display:inline-flex;align-items:center;gap:6px">${lanes}` +
+      `<span class="mono" style="color:#cc6;font-size:11px">${st.pcie_g ? st.pcie_g + ".0" : "?"} ×${w || "?"}</span>` +
+      `<span class="mono" style="font-size:11px">↓${st.pcie_rx != null ? st.pcie_rx : "—"} ↑${st.pcie_tx != null ? st.pcie_tx : "—"} KB/s</span></span>` +
+      barRow("GPU", st.gpu_u, "#6c6") +
+      barRow("MEM", st.mem_u, "#e66", st.mem_used != null ? ` · ${(st.mem_used / 1024).toFixed(1)}/${(st.mem_total / 1024).toFixed(0)} GiB` : "") +
+      (hbmAvg != null ? `<span style="display:inline-flex;align-items:center;gap:6px"><span class="note">HBM avg</span>` +
+        hbar(+hbmAvg, 100, "#6cc") + `<span class="mono" style="font-size:11px">${hbmAvg}°C</span></span>` : "") +
+      `<span class="mono" style="font-size:11px">${liveN}/24 FBPA · ${gib != null ? gib.toFixed(0) : "?"}/${phys || "?"} GiB · ${smN}/128 SM · ${smN * 64}/8192 CUDA</span></div>` +
+      `<div class="note mono" style="margin-top:6px;font-size:10.5px">dead FBP: ${(j.stacks || []).flatMap(s => s.dead_fbps || []).join(",") || "none"} · ` +
+      `FBP fuses dis 0x${(j.fbp_dis >>> 0).toString(16)} def 0x${(j.fbp_def >>> 0).toString(16)} · ` +
+      `GPC fuses dis 0x${(j.gpc_dis >>> 0).toString(16)} def 0x${(j.gpc_def >>> 0).toString(16)} · ` +
+      `NVLink dis 0x${(j.nvl_dis >>> 0).toString(16)} def 0x${(j.nvl_def >>> 0).toString(16)} · ` +
+      `PCIe lanes (fuses) ${j.pcie_lanes_on}/16 · Gen3 fuse ${j.gen3_dis ? "SET" : "clear"}</div>`;
   }
   // near-realtime while the tab is visible; reads are ~40 ioctls + one
   // nvidia-smi, negligible load, zero writes — safe with the miner running
