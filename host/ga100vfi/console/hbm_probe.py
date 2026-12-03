@@ -138,17 +138,21 @@ def collect(rd, bdf, smi):
     for letter, (f0, f1) in STACKS:
         fbpas = sorted({2 * f0, 2 * f0 + 1, 2 * f1, 2 * f1 + 1})
         live_f = [f for f in fbpas if f in live_set]
-        if live_f:
-            state = "active"
-            data = rd(FBPA_UC_BASE + live_f[0] * FBPA_UC_STRIDE + FBPA_UC_DATA)
-            hi = data >> 24
-            temp = (hi & 0x7F) if (hi & 0x80) == 0 else None
-        else:
+        dead_f = [f for f in fbpas if f not in live_set]
+        if not live_f:
             state = ("defective" if ((fbp_def >> f0) & 1) or ((fbp_def >> f1) & 1)
                      else "harvested")
             temp = None
+        else:
+            data = rd(FBPA_UC_BASE + live_f[0] * FBPA_UC_STRIDE + FBPA_UC_DATA)
+            hi = data >> 24
+            temp = (hi & 0x7F) if (hi & 0x80) == 0 else None
+            # a stack can lose ONE of its two FBP pairs (harvest lands on
+            # different FBP pairs per die) — that is degraded, not active
+            state = "active" if not dead_f else "degraded"
         stacks.append({"letter": letter, "fbp": [f0, f1], "state": state,
-                       "temp": temp, "live_fbpas": live_f})
+                       "temp": temp, "live_fbpas": live_f,
+                       "dead_fbpas": dead_f})
 
     def fbp_state(f):
         if fbp_def >> f & 1:

@@ -5739,12 +5739,14 @@ LIVEBOOT = r"""
       <div id="hbm-facts" class="grid"></div></div>
     <div class="note" style="margin-top:8px">legend:
       <span style="color:var(--ok,#7d7)">■ active</span>
+      <span style="color:#e6a23c">■ degraded (one FBP pair of the stack dead)</span>
       <span style="color:var(--muted,#8aa)">■ harvested / fused off</span>
       <span style="color:var(--bad,#f88)">■ defective</span>
       — pure reads, safe with the miner running; stack identity
       (vendor/density/serial) needs the DEVICE_ID sweep, which writes.</div>`;
   let hbmTimer = null;
   const HBMST = {active: ["var(--ok,#7d7)", "active"],
+                 degraded: ["#e6a23c", "degraded"],
                  harvested: ["var(--muted,#8aa)", "harvested"],
                  defective: ["var(--bad,#f88)", "defective"]};
   async function renderHbm() {
@@ -5778,7 +5780,9 @@ LIVEBOOT = r"""
         `<div class="k">stack ${esc(s.letter)} <span class="mono">FBP ${s.fbp[0]}·${s.fbp[1]}</span></div>` +
         `<div class="v" style="color:${col}">${lbl}` +
         (s.temp != null ? ` · ${s.temp}°C` : "") + `</div>` +
-        `<div class="note mono">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}</div></div>`;
+        `<div class="note mono">FBPA ${s.live_fbpas.length ? s.live_fbpas.join(",") : "—"}` +
+        (s.dead_fbpas && s.dead_fbpas.length ? ` · dead ${s.dead_fbpas.join(",")}` : "") +
+        `</div></div>`;
     }).join("");
     $("hbm-gpcs").innerHTML = Array.from({length: 8}, (_, i) => {
       const st = (j.gpc_def >> i) & 1 ? "defective"
