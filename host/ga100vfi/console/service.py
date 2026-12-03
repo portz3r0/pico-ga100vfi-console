@@ -3588,7 +3588,9 @@ def _stream_poll_reader(card, hz):
             with card_lock:
                 if not STREAM["on"]:
                     break
-                reply = card.cmd("v", wait=0.2, total=1.0)
+                # wait is the post-data silence, not the poll period: a
+                # short wait keeps the achieved rate near the 20 S/s cap.
+                reply = card.cmd("v", wait=0.03, total=1.0)
             m = re.search(r"nvvdd=(-?[\d.]+)", reply)
             if m:
                 now = time.time()
