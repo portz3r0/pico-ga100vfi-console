@@ -5801,7 +5801,14 @@ LIVEBOOT = r"""
     $("hbm-facts").innerHTML = facts.map(([k, v]) =>
       `<div class="card stat"><div class="k">${k}</div><div class="v mono">${esc(v)}</div></div>`).join("");
   }
-  function hbmStart() { if (!hbmTimer) { renderHbm(); hbmTimer = setInterval(renderHbm, 10000); } }
+  // near-realtime while the tab is visible; reads are ~40 ioctls + one
+  // nvidia-smi, negligible load, zero writes — safe with the miner running
+  function hbmStart() {
+    if (!hbmTimer) {
+      renderHbm();
+      hbmTimer = setInterval(() => { if (!document.hidden) renderHbm(); }, 2000);
+    }
+  }
 
   window.__onTabChange = name => {
     if (gmonTimer) { clearInterval(gmonTimer); gmonTimer = null; }
