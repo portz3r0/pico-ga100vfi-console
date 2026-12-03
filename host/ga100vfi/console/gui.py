@@ -5820,11 +5820,7 @@ LIVEBOOT = r"""
         `<span class="mono">GPU ${st.gpu_t != null ? st.gpu_t + "°C" : "—"}</span></div>` +
         `<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">` +
         [0, 4, 1, 5, 2, 6, 3, 7].map(gpcBox).join("") + `</div></div>` +
-      `<div>${["C", "D", "F"].map(stackBox).join("")}` +
-        `<div style="border:1px solid var(--border,#333);border-radius:8px;padding:7px 10px">` +
-        `<div class="k">power</div><div class="v mono">${st.pwr != null ? st.pwr.toFixed(1) : "—"} / ${st.pwr_lim != null ? st.pwr_lim.toFixed(0) : "—"} W</div>` +
-        (st.pwr != null && st.pwr_lim ? hbar(st.pwr, st.pwr_lim, "#6c6") : "") +
-        `</div></div></div>`;
+      `<div>${["C", "D", "F"].map(stackBox).join("")}</div></div>`;
     const w = st.pcie_w || 0, wmax = st.pcie_w_max || 16;
     const lanes = Array.from({length: 16}, (_, i) =>
       `<span style="display:inline-block;width:7px;height:12px;margin-right:2px;border-radius:1px;background:${i < w ? "#cc6" : "var(--border,#333)"}"></span>`).join("");
@@ -5838,6 +5834,9 @@ LIVEBOOT = r"""
       `<span class="mono" style="font-size:11px">↓${st.pcie_rx != null ? st.pcie_rx : "—"} ↑${st.pcie_tx != null ? st.pcie_tx : "—"} KB/s</span></span>` +
       barRow("GPU", st.gpu_u, "#6c6") +
       barRow("MEM", st.mem_u, "#e66", st.mem_used != null ? ` · ${(st.mem_used / 1024).toFixed(1)}/${(st.mem_total / 1024).toFixed(0)} GiB` : "") +
+      (st.pwr != null ? `<span style="display:inline-flex;align-items:center;gap:6px"><span class="note">PWR</span>` +
+        hbar(st.pwr, st.pwr_lim || 300, "#cc6") +
+        `<span class="mono" style="font-size:11px">${st.pwr.toFixed(1)}/${st.pwr_lim != null ? st.pwr_lim.toFixed(0) : "?"} W</span></span>` : "") +
       (hbmAvg != null ? `<span style="display:inline-flex;align-items:center;gap:6px"><span class="note">HBM avg</span>` +
         hbar(+hbmAvg, 100, "#6cc") + `<span class="mono" style="font-size:11px">${hbmAvg}°C</span></span>` : "") +
       `<span class="mono" style="font-size:11px">${liveN}/24 FBPA · ${gib != null ? gib.toFixed(0) : "?"}/${phys || "?"} GiB · ${smN}/128 SM · ${smN * 64}/8192 CUDA</span></div>` +
