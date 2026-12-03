@@ -5785,14 +5785,14 @@ LIVEBOOT = r"""
                : (j.gpc_dis >> i) & 1 ? "harvested" : "active";
       const [col, lbl] = HBMST[st];
       return `<div class="card stat" style="border-left:3px solid ${col}">` +
-        `<div class="k">GPC ${i}</div><div class="v mono">${j.tpc[i]}/8 TPC</div>` +
+        `<div class="k">GPC ${i}</div><div class="v mono">${j.tpc_live[i]}/8 TPC</div>` +
         (st !== "active" ? `<div class="note" style="color:${col}">${lbl}</div>` : "") +
         `</div>`;
     }).join("");
     const facts = [
       ["live FBPAs", `${(j.live_fbpas || []).length} / 24`],
       ["HBM (nvidia-smi)", sm.mem_total_mib ? `${(sm.mem_total_mib / 1024).toFixed(0)} GiB` : "—"],
-      ["SMs present", (j.tpc || []).reduce((a, b) => a + b, 0) * 2 + " / 128"],
+      ["SMs present", (j.tpc_live || []).reduce((a, b) => a + b, 0) * 2 + " / 128"],
       ["PCIe lanes (fuses)", `${j.pcie_lanes_on} / 16`],
       ["Gen3 disable fuse", j.gen3_dis ? "SET" : "clear"],
       ["NVLink fuses", `dis 0x${(j.nvl_dis >>> 0).toString(16)} · def 0x${(j.nvl_def >>> 0).toString(16)}`],

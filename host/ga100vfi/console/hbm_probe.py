@@ -167,6 +167,9 @@ def collect(rd, bdf, smi):
         "fbp_state": [fbp_state(f) for f in range(12)],
         "gpc_dis": rd(OFF_GPC_DIS), "gpc_def": rd(OFF_GPC_DEF),
         "tpc": [rd(OFF_TPC_STATUS + 4 * i) & 0xFF for i in range(8)],
+        # the word is a remove-only bitmask of DEAD TPCs: live = 8 - popcount
+        "tpc_live": [8 - bin(rd(OFF_TPC_STATUS + 4 * i) & 0xFF).count("1")
+                     for i in range(8)],
         "nvl_dis": rd(OFF_NVL_DIS), "nvl_def": rd(OFF_NVL_DEF),
         "pcie_lanes_on": 16 - bin(rd(OFF_PCIE_DIS) & 0xFFFF).count("1"),
         "gen3_dis": rd(OFF_GEN3_DIS) & 1,
