@@ -5793,9 +5793,18 @@ LIVEBOOT = r"""
       const gs = (j.gpc_def >> i) & 1 ? "defective"
                : (j.gpc_dis >> i) & 1 ? "harvested" : "active";
       const [col, lbl] = HBMST[gs];
+      // tpc word = remove-only bitmask of DEAD TPCs: one cell per TPC
+      const deadMask = (j.tpc[i] >>> 0) & 0xFF;
+      const cells = Array.from({length: 8}, (_, k) => {
+        const c = gs !== "active" ? "var(--border,#333)"
+                : (deadMask >> k) & 1 ? "var(--bad,#f88)" : "#6c6";
+        return `<span title="TPC${k} ${(gs !== "active" ? "off" : ((deadMask >> k) & 1 ? "dead" : "live"))}"` +
+          ` style="display:inline-block;width:7px;height:7px;margin-right:2px;border-radius:1px;background:${c}"></span>`;
+      }).join("");
       return `<div style="border:1px solid ${gs === "active" ? "var(--border,#333)" : col};border-radius:6px;padding:4px 8px">` +
         `<span class="mono">G${i}</span> <span class="mono" style="color:${col}">TPC ${j.tpc_live[i]}/8</span>` +
-        (gs !== "active" ? ` <span style="color:${col};font-size:10.5px">${lbl}</span>` : "") + `</div>`;
+        (gs !== "active" ? ` <span style="color:${col};font-size:10.5px">${lbl}</span>` : "") +
+        `<div style="margin-top:4px">${cells}</div></div>`;
     };
     const temps = (j.stacks || []).map(s => s.temp).filter(t => t != null);
     const hbmAvg = temps.length ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(0) : null;
