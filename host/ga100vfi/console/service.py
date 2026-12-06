@@ -27,7 +27,7 @@ Endpoints:
                          the FIRST dump saved for that serial, never
                          overwritten (see seed_stock_baseline).
   GET  /api/glitch/status  campaign stats + log tail
-  POST /api/glitch/start   {params..., mode, records[], token, no_revert, ack_uncertain}  (token needed to burn; no_revert defaults TRUE — a Goldilocks result keeps the glitch window open; ack_uncertain proceeds despite an unresolved burn journal)
+  POST /api/glitch/start   {params..., mode, records[], token, no_revert, ack_uncertain}  (token needed to burn; no_revert defaults TRUE — a Goldilocks result keeps the glitch window open; ack_uncertain proceeds despite an unresolved burn journal). CiMP shot-rule params (all default ON/sane): require_shot_receipt (refuse shots whose reply lacks pwd=1 e1=0xc2fa — a write-locked VRM ACKs and DROPS dip writes), skip_first_shot (first scored shot of a boot is logged, never fed to the planner — it reads 26-40 mV shallower), max_shots_per_boot=450 / max_lost_per_boot=150 (per-boot ledger shot-ledger.json keyed by boot_id; community finding: nothing hits past ~500 shots on one boot — campaign ends with result "boot-budget", cold-boot to resume). Stats gain no_dip, sentinel, controller_off, budget_stop; reply rail < 100 mV ends the campaign as CONTROLLER OFF (power cycle required).
   POST /api/glitch/stop
   POST /api/revert         {port?} — hand PMBus control back (undo a held window)
   GET  /api/burn/check?row=&value=&mirror=   guards + current row value (dry)
@@ -3107,8 +3107,90 @@ def _burn_records_in_window(bar, records, bdf, params, stats):
                  "continuing attempts")
 
 
+# ---------------------------------------------------------------- shot rules
+# CiMP (darkmaniac7/cmp170hx-8gb-vfi-tools) lab rules, adopted 2026-12-06.
+# A write-locked MP2888B ACKS the dip writes and DISCARDS them: the reply
+# must show pwd=1 and e1=0xc2fa or the shot never ran and reading it as
+# "under" poisons the whole timing map. The HP 4100-attempt zero-hit night
+# (2026-11-26) is the incumbent candidate for this failure.
+SHOT_RECEIPT_PWD = 1
+SHOT_RECEIPT_E1 = 0xC2FA
+# The classic near-miss privilege mask: DSOV flipped, one bit shut. Their
+# lab: one card gave ~600 "hits" stuck at this mask — real hits often came
+# one or two steps AFTER such a frame, so keep shooting, never sense it.
+SENTINEL_MASK = 0xFFFFFEFE
+# Community cap: nothing hits after ~500 shots on one host boot.
+BOOT_MAX_SHOTS = 450
+BOOT_MAX_LOST = 150
+
+
+def shot_receipt_ok(rep) -> bool:
+    """True when the firmware reply proves the dip writes landed."""
+    return bool(getattr(rep, "pwd", False)) and \
+        getattr(rep, "e1", 0) == SHOT_RECEIPT_E1
+
+
+def is_sentinel(v) -> bool:
+    """DSOV 0 + CRC 0x55 but the privilege mask is the one-bit-shut
+    near-miss: close, NOT burnable, and a useful compass sign."""
+    return (v.dsov == 0 and v.crc_status == 0x55
+            and v.priv_mask == SENTINEL_MASK and not v.passed)
+
+
+def _boot_id():
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _ledger_path(state_dir=None):
+    return os.path.join(state_dir or CFG["state_dir"], "shot-ledger.json")
+
+
+def ledger_load(boot_id, path=None):
+    """This boot's shot counters; reset the moment boot_id changes (a real
+    boot is exactly what resets the community ~500-shot ceiling)."""
+    try:
+        with open(path or _ledger_path()) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        d = {}
+    if d.get("boot_id") != boot_id:
+        d = {"boot_id": boot_id, "shots": 0, "lost": 0}
+    return d
+
+
+def ledger_save(d, path=None):
+    p = path or _ledger_path()
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(d, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except OSError:
+        pass  # the ledger is campaign hygiene, never a reason to die
+
+
+def ledger_exceeded(d, params):
+    """(bool, why): per-boot shot/loss caps from params with CiMP defaults."""
+    if d["shots"] >= int(params.get("max_shots_per_boot", BOOT_MAX_SHOTS)):
+        return True, f"{d['shots']} shots this boot (cap " \
+                     f"{params.get('max_shots_per_boot', BOOT_MAX_SHOTS)}: " \
+                     "nothing hits past ~500 on one boot — cold-boot and resume)"
+    if d["lost"] >= int(params.get("max_lost_per_boot", BOOT_MAX_LOST)):
+        return True, f"{d['lost']} lost shots this boot (cap " \
+                     f"{params.get('max_lost_per_boot', BOOT_MAX_LOST)})"
+    return False, ""
+
+
 def campaign_worker(params, records):
     stats = {"attempts": 0, "valid": 0, "lost": 0, "nack": 0,
+             "no_dip": 0, "sentinel": 0, "controller_off": False,
              "poisoned": 0,
              "dsov_zero": 0, "goldilocks": False, "burned": [],
              "burn_aborts": 0, "burn_stop": False}
@@ -3217,11 +3299,24 @@ def campaign_worker(params, records):
         # poisons every read).
         poison_streak = 0
         poison_stop = int(params.get("poison_stop", 5))
+        # CiMP per-boot hygiene: shot/loss caps reset only by a real boot;
+        # the FIRST scored shot of a boot starts from the GPU's own PWM-VID
+        # rail and lands 26-40 mV shallower — it is logged, never scored
+        # into the planner (none of the CiMP lab's 12 goldilocks was one).
+        ledger = ledger_load(_boot_id())
+        budget_stop = False
         for n in range(1, (0 if prechecked
                            else params.get("max_attempts", 100)) + 1):
             if glitch_stop.is_set():
                 glog("STOPPED by user")
                 break
+            over, why = ledger_exceeded(ledger, params)
+            if over:
+                stats["budget_stop"] = True
+                budget_stop = True
+                glog(f"BOOT BUDGET — {why}")
+                break
+            first_of_boot = ledger["shots"] == 0
             stats["attempts"] = n
             cooldown = float(params.get("cooldown_s", 1.0))
             if not vrm_unlock(card):
@@ -3244,6 +3339,27 @@ def campaign_worker(params, records):
                 stats["nack"] += 1
                 glog(f"[{n}] nack wf={rep.writes_failed}")
                 continue
+            # The reply is the receipt: a write-locked controller ACKs the
+            # dip writes and discards them, and the shot would be scored as
+            # "under" forever. CiMP rule: require pwd=1, e1=0xc2fa.
+            if params.get("require_shot_receipt", True) and \
+                    not shot_receipt_ok(rep):
+                stats["no_dip"] += 1
+                glog(f"[{n}] NO-DIP — the controller DROPPED the dip writes "
+                     f"(reply pwd={int(bool(rep.pwd))} e1=0x{rep.e1:04x}, "
+                     "want pwd=1 e1=0xc2fa): the shot never ran and is NOT "
+                     "scored. Re-unlock the VRM if this repeats.")
+                continue
+            # MP2888B output-off latch (CiMP "controller off"): the rail
+            # reads ~41 mV, the card has no core power, nothing short of a
+            # power cycle recovers it — stop instead of grinding attempts.
+            nv = getattr(rep, "nvvdd", None)
+            if nv is not None and nv < 0.10:
+                stats["controller_off"] = True
+                glog(f"[{n}] CONTROLLER OFF — reply rail {nv * 1000:.0f} mV: "
+                     "the VRM switched its output off; the card has no core "
+                     "power until a full power cycle. Campaign stopped.")
+                break
             tr_data = None
             if want_trace:
                 try:
@@ -3252,6 +3368,8 @@ def campaign_worker(params, records):
                     tr_data = None
             if not restore(bdf, wait_s=2.0):
                 stats["lost"] += 1
+                ledger["lost"] += 1
+                ledger_save(ledger)
                 if planner:      # a lost link reads as a too-deep shot
                     planner.record(shot if shot is not None else v_dip, "lost")
                 stats.setdefault("shots", []).append(
@@ -3303,8 +3421,17 @@ def campaign_worker(params, records):
                                 continue
                             poison_streak = 0
                             stats["valid"] += 1
+                            ledger["shots"] += 1
+                            ledger_save(ledger)
                             if v.dsov == 0:
                                 stats["dsov_zero"] += 1
+                            if outcome != "goldilocks" and is_sentinel(v):
+                                stats["sentinel"] += 1
+                                glog(f"[{n}] SENTINEL frame (mask "
+                                     "0xfffffefe): DSOV flipped, one bit "
+                                     "shut — NOT burnable, but a real hit "
+                                     "often lands one or two steps later: "
+                                     "keep shooting, never sense this")
                             glog(f"[{n}] v_dip={v_dip} {outcome} dsov={v.dsov} "
                                  f"crc=0x{v.crc_status:x} "
                                  f"priv=0x{v.priv_mask:08x}" +
@@ -3320,9 +3447,18 @@ def campaign_worker(params, records):
                 except Exception as e:
                     glog(f"[{n}] classify err {e}")
                 if planner and outcome != "goldilocks":
-                    planner.record(shot if shot is not None else v_dip, outcome)
+                    if first_of_boot and params.get("skip_first_shot", True):
+                        glog(f"[{n}] first scored shot of this boot — "
+                             "logged, NOT fed to the planner (it starts "
+                             "from the PWM-VID rail and reads 26-40 mV "
+                             "shallower; CiMP rule)")
+                    else:
+                        planner.record(shot if shot is not None else v_dip,
+                                       outcome)
                 if outcome == "lost":
                     stats["lost"] += 1
+                    ledger["lost"] += 1
+                    ledger_save(ledger)
                 stats.setdefault("shots", []).append(
                     {"n": n, "outcome": outcome, "v": v_dip,
                      "delay": delay, "pw": pw})
@@ -3379,7 +3515,9 @@ def campaign_worker(params, records):
             GLITCH["running"] = False
             GLITCH["finished"] = datetime.now().isoformat(timespec="seconds")
             GLITCH["result"] = ("goldilocks" if stats["goldilocks"] else
-                                "stopped" if glitch_stop.is_set() else "exhausted")
+                                "stopped" if glitch_stop.is_set() else
+                                "boot-budget" if stats.get("budget_stop")
+                                else "exhausted")
 
 
 def glitch_start(body):
