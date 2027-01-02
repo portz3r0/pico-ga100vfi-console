@@ -12,7 +12,7 @@ import shutil
 import subprocess
 from datetime import datetime
 
-from . import syslog
+from . import bar0, syslog
 
 BOOTS = 3                       # this startup and the two before it
 LINES = 1500                    # per log
@@ -86,6 +86,26 @@ def driver():
     out.append(run("nvidia-smi", "-q", timeout=30)
                if os.path.isdir("/sys/module/nvidia")
                else "nvidia-smi: not run, the driver is not loaded\n")
+    return "\n".join(out)
+
+
+def crashes(cards, folders=("/var/lib/systemd/pstore", "/sys/fs/pstore")):
+    """What the computer kept about a crash: the kernel messages it saved
+    while it crashed, hardware errors it reports now, and the error settings
+    of the PCIe bridges above each card."""
+    out = []
+    found = [os.path.join(root, f) for d in folders
+             for root, _dirs, names in os.walk(d) for f in names]
+    found.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0)
+    out += [show(p) for p in found[-20:]] or [
+        "# saved crash messages\n(none)\n"]
+    bad = [x for x in run("dmesg").splitlines()
+           if re.search(r"Hardware Error|\bBERT\b|\bGHES\b|\bHEST\b", x)]
+    out.append("# hardware errors in the kernel messages\n"
+               + ("\n".join(bad[-300:]) or "(none)") + "\n")
+    for bdf in cards:
+        for bridge in bar0.bridges(bdf):
+            out.append(run("lspci", "-vvv", "-s", bridge))
     return "\n".join(out)
 
 

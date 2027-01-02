@@ -169,6 +169,7 @@ def cmd_campaign(args) -> int:
                     )
                     ta = time.monotonic()
                     try:
+                        quiet_link_errors(args.bdf)
                         rep = card.attempt(a)
                     except IOError as e:
                         nack += 1

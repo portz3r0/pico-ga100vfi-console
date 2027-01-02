@@ -165,7 +165,7 @@ from .. import barwindow
 from .. import fusedump as fd
 from .. import benchmark, memunlock, overclock, stress, support, syslog
 from .. import guarded as gd
-from ..bar0 import Bar0, brd_serial, ensure_mem_decode
+from ..bar0 import Bar0, brd_serial, ensure_mem_decode, require_link
 from ..version import version_info
 from .gui import STUB, build_html, load_dump
 from . import hbm_probe
@@ -823,6 +823,7 @@ def probe(bdf):
     ensure_bar0_decode(bdf)
     path = f"/sys/bus/pci/devices/{bdf}/resource0"
     barwindow.check_open()
+    require_link(bdf)
     f = os.open(path, os.O_RDONLY | os.O_SYNC | os.O_CLOEXEC)   # OS-enforced
     try:                                                         # read-only
         mm = mmap.mmap(f, fd.MAP_SIZE, mmap.MAP_SHARED, mmap.PROT_READ)
@@ -7531,6 +7532,7 @@ def campaign_worker(params, records):
         # into the planner (none of the CiMP lab's 12 goldilocks was one).
         ledger = ledger_load(_boot_id())
         budget_stop = False
+        undone = False
         for n in range(1, (0 if prechecked
                            else params.get("max_attempts", 100)) + 1):
             if glitch_stop.is_set():
@@ -7570,8 +7572,16 @@ def campaign_worker(params, records):
                           pulses=fire["pulses"], pw=pw, gap=fire["gap"],
                           delay=delay, revert=0)
             temp = vrm_temp_raw(card)
+            changed = []
+            quiet_link_errors(bdf, changed=changed)
+            if changed and not undone:
+                undone = True
+                glog(f"[{n}] the computer had turned PCIe error reports back "
+                     f"on ({', '.join(sorted(set(changed)))}) — off again, "
+                     "checked before every shot")
             try:
-                rep = card.attempt(att)
+                with card_lock:      # no status read while the link drops
+                    rep = card.attempt(att)
             except IOError as e:
                 glog(f"[{n}] glitch err {e}")
                 continue
@@ -8361,6 +8371,7 @@ def gpu_state(bdf):
     guards re-verify everything before any CMD_WRITE)."""
     path = f"/sys/bus/pci/devices/{bdf}/resource0"
     barwindow.check_open()
+    require_link(bdf)
     f = os.open(path, os.O_RDONLY | os.O_SYNC | os.O_CLOEXEC)   # pure read
     try:
         mm = mmap.mmap(f, fd.MAP_SIZE, mmap.MAP_SHARED, mmap.PROT_READ)
@@ -11896,6 +11907,7 @@ def support_extras(add, note):
                 else json.dumps(data, indent=1, default=str).encode())
     put("computer.txt", support.computer)
     put("driver.txt", support.driver)
+    put("crashes.txt", lambda: support.crashes(cards))
     put("state-folder.txt", lambda: support.files(CFG["state_dir"]))
     put("gpus.json", gpus_all)
     put("driver-state.json", driver_state)

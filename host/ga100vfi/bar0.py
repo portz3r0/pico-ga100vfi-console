@@ -42,6 +42,45 @@ def _other_bar_words(bdf: str, sysfs_root: str) -> list[tuple[int, int]]:
     return words
 
 
+def bridges(bdf: str, sysfs_root: str = "/sys/bus/pci/devices") -> list[str]:
+    """Every PCI bridge above the card, nearest to the computer first."""
+    path = os.path.realpath(f"{sysfs_root}/{bdf}")
+    return [p for p in path.split("/")
+            if re.fullmatch(r"[0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", p)
+            ][:-1]
+
+
+def _reader(fd: int):
+    return lambda off, size: struct.unpack(
+        {1: "<B", 2: "<H", 4: "<I"}[size], os.pread(fd, size, off))[0]
+
+
+def link_up(bdf: str, sysfs_root: str = "/sys/bus/pci/devices") -> bool:
+    """False when the bridge above the card reports the PCIe link as down.
+    Asks the bridge, never the card: on some computers a read from a card
+    that is gone is itself a fatal error. True when the bridge cannot tell."""
+    above = bridges(bdf, sysfs_root)
+    if not above:
+        return True
+    try:
+        fd = os.open(f"{sysfs_root}/{above[-1]}/config", os.O_RDONLY)
+        try:
+            rd = _reader(fd)
+            cap = _find_cap(rd, 0x10)
+            if not cap or not rd(cap + 0x0C, 4) & 1 << 20:
+                return True
+            return bool(rd(cap + 0x12, 2) & 1 << 13)
+        finally:
+            os.close(fd)
+    except (OSError, struct.error):
+        return True
+
+
+def require_link(bdf: str) -> None:
+    if not link_up(bdf):
+        raise OSError(f"{bdf}: the PCIe link is down")
+
+
 def restore(bdf: str = DEFAULT_BDF, wait_s: float = 0.25,
             settle_s: float = 0.15,
             sysfs_root: str = "/sys/bus/pci/devices") -> bool:
@@ -65,10 +104,17 @@ def restore(bdf: str = DEFAULT_BDF, wait_s: float = 0.25,
     except FileNotFoundError as e:
         raise FileNotFoundError(f"PCI device {bdf} not found ({cfg_path})") from e
     try:
+        down = False
         while True:
-            vd = struct.unpack("<I", os.pread(fd, 4, 0x00))[0]
-            if vd != 0xFFFFFFFF:
-                break
+            if not link_up(bdf, sysfs_root):
+                down = True
+            else:
+                if down:             # a card needs 100 ms after the link is up
+                    time.sleep(0.1)
+                    down = False
+                vd = struct.unpack("<I", os.pread(fd, 4, 0x00))[0]
+                if vd != 0xFFFFFFFF:
+                    break
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)
@@ -120,53 +166,69 @@ def _find_ext_cap(rd, want: int) -> int:
     return 0
 
 
-def quiet_link_errors(bdf: str, sysfs_root: str = "/sys/bus/pci/devices"
+def quiet_link_errors(bdf: str, sysfs_root: str = "/sys/bus/pci/devices",
+                      changed: list[str] | None = None
                       ) -> list[tuple[str, str | None]]:
     """Keep a glitch shot from crashing the computer. Every shot resets the
     card, so its PCIe link drops without warning. Some motherboards report
     that as a fatal hardware error and Linux panics ("GHES: Fatal hardware
-    error") or the board hangs. On every bridge above the card this clears
-    SERR# and fatal error reporting, and masks Surprise Down and Completion
-    Timeout. A restart sets them back.
+    error") or the board hangs. On every bridge above the card this turns off
+    SERR#, all error reporting and the root port's error signals, and masks
+    every link error. A restart sets them back; some firmware does so earlier,
+    so call it before every shot. `changed` collects what had to be set.
 
     Returns [(bridge, problem or None)], nearest to the computer first."""
-    path = os.path.realpath(f"{sysfs_root}/{bdf}")
-    chain = [p for p in path.split("/")
-             if re.fullmatch(r"[0-9a-f]{4,}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", p)]
     done = []
-    for bridge in chain[:-1]:
+    for bridge in bridges(bdf, sysfs_root):
         try:
-            done.append((bridge, _quiet_bridge(f"{sysfs_root}/{bridge}/config")))
+            done.append((bridge, _quiet_bridge(
+                f"{sysfs_root}/{bridge}/config",
+                changed if changed is not None else [])))
         except (OSError, struct.error) as e:
             done.append((bridge, str(e) or type(e).__name__))
     return done
 
 
-def _quiet_bridge(path: str) -> str | None:
+UNCORRECTABLE = 0x07FFF030      # every error type the PCIe standard names
+CORRECTABLE = 0x0000F1C1
+
+
+def _quiet_bridge(path: str, changed: list[str]) -> str | None:
     fd = os.open(path, os.O_RDWR)
     try:
-        def rd(off, size):
-            return struct.unpack({1: "<B", 2: "<H", 4: "<I"}[size],
-                                 os.pread(fd, size, off))[0]
+        rd = _reader(fd)
 
-        def change(off, size, clear, put, name):
+        def change(off, size, clear, put, name, need=None):
+            """need: the part of `put` that must stick; a bridge may lack
+            the error types it does not know."""
             old = rd(off, size)
             new = old & ~clear | put
             if new != old:
                 os.pwrite(fd, struct.pack({2: "<H", 4: "<I"}[size], new), off)
-            if rd(off, size) & (clear | put) != put:
+            now = rd(off, size)
+            if now != old:
+                changed.append(name)
+            need = put if need is None else need
+            if now & (clear | need) != need:
                 failed.append(name)
 
         failed = []
         if rd(0x00, 4) == 0xFFFFFFFF:
             return "the bridge does not answer"
         change(0x04, 2, 0x0400, 0, "SERR#")
+        change(0x3E, 2, 0x0002, 0, "SERR# forwarding")
         cap = _find_cap(rd, 0x10)
+        root = cap and rd(cap + 2, 2) >> 4 & 0xF == 4
         if cap:
-            change(cap + 8, 2, 0x0004, 0, "fatal error reporting")
+            change(cap + 8, 2, 0x000F, 0, "error reporting")
+        if root:
+            change(cap + 0x1C, 2, 0x0007, 0, "root error signals")
         aer = _find_ext_cap(rd, 0x0001) if os.fstat(fd).st_size > 256 else 0
         if aer:
-            change(aer + 8, 4, 0, 0x4020, "link error mask")
+            change(aer + 8, 4, 0, UNCORRECTABLE, "link error mask", 0x4020)
+            change(aer + 0x14, 4, 0, CORRECTABLE, "minor error mask", 0)
+            if root:
+                change(aer + 0x2C, 4, 0x0007, 0, "root error interrupts")
         return ", ".join(failed) + " could not be changed" if failed else None
     finally:
         os.close(fd)
@@ -183,6 +245,8 @@ def ensure_mem_decode(bdf: str,
     Raises OSError if config space cannot be opened/written or the bit
     stays clear after the write (caller keeps its honest error path).
     """
+    if not link_up(bdf, sysfs_root):
+        raise OSError(f"{bdf}: the PCIe link is down")
     path = f"{sysfs_root}/{bdf}/config"
     cfg = os.open(path, os.O_RDWR)
     try:
@@ -206,6 +270,7 @@ class Bar0:
         self.bdf = bdf
         self.path = f"/sys/bus/pci/devices/{bdf}/resource0"
         check_open()
+        require_link(bdf)
         self.fd = os.open(self.path, os.O_RDWR | os.O_SYNC)
         try:
             self.mm = mmap.mmap(self.fd, size, mmap.MAP_SHARED,
