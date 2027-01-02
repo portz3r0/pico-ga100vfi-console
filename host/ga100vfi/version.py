@@ -24,7 +24,7 @@ import re
 import subprocess
 from pathlib import Path
 
-VERSION = "2.1.1"
+VERSION = "2.1.2"
 
 _PKG = Path(__file__).resolve().parent
 _FINGERPRINT_FILES = (_PKG / "version.py",
@@ -41,7 +41,10 @@ def _git_sha_and_source():
     next to the package. Never raises."""
     try:
         p = subprocess.run(
-            ["git", "-C", str(_PKG.parent.parent), "rev-parse", "HEAD"],
+            # a root service on a folder the user cloned: git needs to be
+            # told that the folder is trusted
+            ["git", "-c", f"safe.directory={_PKG.parent.parent}",
+             "-C", str(_PKG.parent.parent), "rev-parse", "HEAD"],
             capture_output=True, text=True, timeout=5)
         out = (p.stdout + p.stderr).strip()
         if re.fullmatch(r"[0-9a-f]{40}", out):

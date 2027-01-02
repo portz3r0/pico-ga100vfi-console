@@ -169,6 +169,7 @@ from ..bar0 import Bar0, brd_serial, ensure_mem_decode
 from ..version import version_info
 from .gui import STUB, build_html, load_dump
 from . import hbm_probe
+from . import rowinfo
 
 # DNS-rebinding / CSRF guards: the Host must be localhost or an IP literal
 # (a rebound domain resolves to this host but keeps its own name in Host),
@@ -1661,6 +1662,10 @@ def journal_doubt(path, chip=None):
             stamped = True
     per_chip = chip is not None and stamped
     doubt = None
+    # Older versions logged no chip key. Such a command is settled only by
+    # the very next row event, when that confirms the same row and word; the
+    # doubt from before it then counts again.
+    loose = None
     for ev in evs:
         if ev is None:
             doubt = {"reason": "damaged", "row": None, "word": None,
@@ -1674,10 +1679,21 @@ def journal_doubt(path, chip=None):
             if ev_chip is None:
                 # unknown witness: may raise, must NEVER clear
                 if evk == "command_may_be_issued":
+                    loose = (ev, doubt)
                     doubt = {"reason": "unverified",
                              "row": ev.get("row"), "word": ev.get("after"),
                              "ts": ev.get("ts")}
+                elif evk == "verified" and loose:
+                    cmd, was = loose
+                    if ev.get("row") is not None \
+                            and ev.get("word") is not None \
+                            and (ev.get("bdf"), ev["row"], ev["word"]) == \
+                            (cmd.get("bdf"), cmd.get("row"), cmd.get("after")):
+                        doubt = was
+                    loose = None
                 continue
+            if evk in kinds:
+                loose = None
         if evk == "command_may_be_issued":
             doubt = {"reason": "unverified",
                      "row": ev.get("row"), "word": ev.get("after"),
@@ -6574,6 +6590,7 @@ def burn_history_api(bdf=None, chip=None):
     card in the slot."""
     out = []
     legacy = []
+    old = {}            # (slot, row) -> word before its first command
     try:
         with open(_journal_path()) as f:
             for line in f:
@@ -6581,6 +6598,8 @@ def burn_history_api(bdf=None, chip=None):
                     ev = json.loads(line)
                 except ValueError:
                     continue
+                if ev.get("event") == "command_may_be_issued":
+                    old[ev.get("bdf"), ev.get("row")] = ev.get("before")
                 if ev.get("event") != "verified":
                     continue
                 ev_chip = ev.get("chip")
@@ -6595,6 +6614,7 @@ def burn_history_api(bdf=None, chip=None):
                          "ts": ev.get("ts"), "serial": ev.get("serial"),
                          "chip": ev_chip,
                          "unattributed": ev_chip is None}
+                entry["_old"] = old.get((ev.get("bdf"), ev["row"]))
                 # chip-/bdf-filtered views: a keyless event belongs to no
                 # card — it goes to the labelled other-cards channel,
                 # never inline (130 rows 8 + 17: name NOTHING inline)
@@ -6606,6 +6626,17 @@ def burn_history_api(bdf=None, chip=None):
                     out.append(entry)
     except OSError:
         return {"events": []}
+    cards = {}
+    for e in out + legacy:
+        cards.setdefault((e["chip"], e["serial"]), []).append(e)
+    for events in cards.values():
+        # a row written in two steps is logged twice; its last word counts
+        info = rowinfo.describe(
+            {e["row"]: int(e["word"]) for e in events},
+            {e["row"]: e["_old"] for e in events if e["_old"] is not None})
+        for e in events:
+            e.pop("_old")
+            e["about"] = info.get(e["row"])
     res = {"events": out[-3000:]}
     if chip is not None or bdf:
         res["legacy_events"] = legacy[-3000:]
@@ -9158,6 +9189,17 @@ def _driver_load():
                                       for ln in smi.splitlines()]}
 
 
+def _blacklist_image(present):
+    """Put the changed blacklist into the startup image; None or an error."""
+    if not _flash_busy.acquire(blocking=False):
+        return "a flash, backup or overclock job is running. Wait for it " \
+               "to finish, then press the button again"
+    try:
+        return overclock.sync_image(BLACKLIST_FILE, present)
+    finally:
+        _flash_busy.release()
+
+
 def driver_op_api(body):
     if CFG["mock"]:
         # burn_api/burn_check/vrm_revert_now all refuse in mock; driver ops
@@ -9185,15 +9227,24 @@ def driver_op_api(body):
                     "install nvidia_modeset /bin/false\n"
                     "install nvidia_uvm /bin/false\n"
                     "install nouveau /bin/false\n")
-        return {"ok": True, "note": "blacklist active — autoload AND "
-                "explicit modprobe blocked at boot; the Load action still "
-                "loads on demand. Unload now or reboot to apply."}
+        err = _blacklist_image(True)
+        if err:
+            return {"error": "The blacklist is saved, but the driver can "
+                             f"still load at startup: {err}."}
+        return {"ok": True, "note": "Blacklist active. The driver stays off "
+                "at every startup until you remove the blacklist. Load still "
+                "works. If the driver is loaded now, unload it or restart."}
     if op == "unblacklist":
         try:
             os.remove(BLACKLIST_FILE)
         except FileNotFoundError:
             pass
-        return {"ok": True, "note": "blacklist removed"}
+        err = _blacklist_image(False)
+        if err:
+            return {"error": "The blacklist is removed, but the driver may "
+                             f"still stay off at startup: {err}."}
+        return {"ok": True, "note": "Blacklist removed. The driver loads at "
+                                    "the next startup."}
     if op in ("load", "unload"):
         if op == "unload" and not confirm:
             return {"error": "confirm required"}
@@ -9738,7 +9789,7 @@ def _boot_epoch():
 
 def inforom_restart_due(bdf):
     """True while an InfoROM write is newer than the last start of this
-    computer: the card reads its InfoROM only at power-on."""
+    computer. Any restart counts, a cold one is not needed."""
     try:
         serial = card_serial(bdf)[0]
         last = None
@@ -10392,7 +10443,7 @@ def _ecc_id_patch_recovery(out, bdf, journal):
                if identical else
                "readback DOES NOT MATCH — do not retry blindly; inspect "
                + vpath)
-            + " ECC activates at the next COLD BOOT (PSU off).")
+            + " ECC activates at the next restart.")
     return {"rc": rc2, "identical": identical, "copy": copy, "verify": vpath,
             "note": note,
             "output": (out2 or "") + "\n--- readback ---\n" + (out3 or
@@ -10413,7 +10464,7 @@ def inforom_ecc_api(body):
     after a VBIOS rebrand), the console automatically retries through
     _ecc_id_patch_recovery: identity-patched copy of the staged image,
     flashed and readback-verified (disable with no_id_patch). ECC
-    actually takes effect at the next COLD BOOT; verify afterwards with
+    actually takes effect at the next restart; verify afterwards with
     nvidia-smi -q -d ECC (ecc.mode.current/pending = Enabled)."""
     body = body or {}
     dry = bool(body.get("dry_run"))
@@ -10480,7 +10531,7 @@ def inforom_ecc_api(body):
                         + bdir + ", card untouched"}
     journal_append(journal, "inforom_ecc", step="apply",
                    **journal_card_fields(bdf))
-    note = ("ECC requests take effect at the next COLD BOOT (PSU off); "
+    note = ("ECC turns on at the next restart of the computer; "
             "verify with nvidia-smi -q -d ECC (ecc.mode.current/pending)")
     if CFG["mock"]:
         steps.append({"step": "apply", "output": "mock: ecc apply ok",
@@ -10816,6 +10867,16 @@ def _code_root():
         os.path.dirname(os.path.abspath(__file__))))
 
 
+def _git(repo):
+    """Start of a git command on the console's own checkout. The service runs
+    as root on a folder the user cloned, and git refuses a folder of another
+    owner ("dubious ownership"). Under sudo it accepts the SUDO_UID owner, but
+    systemd sets neither that nor HOME, so root's global git settings are not
+    read either. Trust this one folder, for this command only."""
+    return ["git", "-c", "safe.directory=" + os.path.realpath(repo),
+            "-C", repo]
+
+
 def deployed_sha():
     """Honest provenance: LIVE git HEAD wins whenever the deploy is a git
     checkout; the .git_sha artifact is the fallback for NON-GIT deploys
@@ -10827,8 +10888,8 @@ def deployed_sha():
     hex char 'f')."""
     repo = os.path.dirname(_code_root())
     if os.path.isdir(os.path.join(repo, ".git")):
-        out = sh(["git", "-C", _code_root(), "rev-parse", "--short=7",
-                  "HEAD"], timeout=8)
+        out = sh([*_git(repo), "rev-parse", "--short=7", "HEAD"],
+                 timeout=8)
         if out and len(out) >= 7 and all(c in "0123456789abcdef"
                                          for c in out[:7]):
             return out[:12]
@@ -10847,7 +10908,7 @@ def _rev_count(repo, revspec, timeout=30):
     """int commit count of `git rev-list --count <revspec>`, or None when
     the command failed or its output is not a count (merged stderr, a
     timeout marker, ...). Never guess a count from a broken read."""
-    out = sh(["git", "-C", repo, "rev-list", "--count", revspec],
+    out = sh([*_git(repo), "rev-list", "--count", revspec],
              timeout=timeout)
     s = (out or "").strip()
     return int(s) if s.isdigit() else None
@@ -10908,10 +10969,10 @@ def update_check_api(force=False):
             # and trust counts only when that ref provably holds THIS
             # fetch's ls-remote tip. refs/heads/<br> form kept: a
             # same-named tag must not make the fetch ambiguous.
-            f = sh(["git", "-C", repo, "fetch", "--quiet",
+            f = sh([*_git(repo), "fetch", "--quiet",
                     "--no-write-fetch-head", url,
                     f"+refs/heads/{br}:refs/update-check"], timeout=60)
-            fetched = sh(["git", "-C", repo, "rev-parse",
+            fetched = sh([*_git(repo), "rev-parse",
                           "refs/update-check"], timeout=8).strip()
             if len(fetched) != 40 or fetched != tip:
                 # failed fetch over a stale private ref, or a tip this
@@ -10961,7 +11022,7 @@ def _update_overwrites(repo, full):
     """Files in the checkout that git does not track but commit `full` does:
     the reset would replace them without asking."""
     def names(*args):
-        return {n for n in sh(["git", "-C", repo, *args, "-z"],
+        return {n for n in sh([*_git(repo), *args, "-z"],
                               timeout=15).split("\0") if n}
     new = names("ls-tree", "-r", "--name-only", full)
     dirs = {n[:i] for n in new for i, c in enumerate(n) if c == "/"}
@@ -10969,7 +11030,19 @@ def _update_overwrites(repo, full):
 
 
 def update_apply_api(body=None):
-    """POST /api/update/apply — fetch update_url/branch, hard-reset the
+    """POST /api/update/apply. The update restarts the console, so it never
+    starts while a flash, backup or overclock job runs."""
+    if not _flash_busy.acquire(blocking=False):
+        return {"error": "a flash, backup or overclock job is running. Wait "
+                         "for it to finish, then update"}
+    try:
+        return _update_apply(body)
+    finally:
+        _flash_busy.release()
+
+
+def _update_apply(body=None):
+    """Fetch update_url/branch, hard-reset the
     deployed checkout onto it, rewrite .git_sha, then self-re-exec (the
     systemd process image is replaced; the listening socket is
     CLOEXEC so the new image rebinds cleanly). Guards: real git
@@ -10989,7 +11062,7 @@ def update_apply_api(body=None):
         return {"error": "campaign running — the update restart would "
                          "kill it; wait for it to finish"}
     has_artifact = os.path.exists(os.path.join(host_dir, ".git_sha"))
-    dirty = sh(["git", "-C", repo, "status", "--porcelain",
+    dirty = sh([*_git(repo), "status", "--porcelain",
                 "--untracked-files=no"], timeout=15)
     if dirty.strip() and not has_artifact and not body.get("force"):
         return {"error": "working tree has uncommitted changes and no "
@@ -11006,10 +11079,10 @@ def update_apply_api(body=None):
     # update_check) can rewrite it between our fetch and our reset (the
     # 12-08 05:06 downgrade landed on GitHub 5575e2d exactly that way).
     # Fetch into a private ref and reset onto the verified full sha.
-    f = sh(["git", "-C", repo, "fetch", "--quiet",
+    f = sh([*_git(repo), "fetch", "--quiet",
             "--no-write-fetch-head", url,
             f"+refs/heads/{br}:refs/update-apply"], timeout=120)
-    full = sh(["git", "-C", repo, "rev-parse", "refs/update-apply"],
+    full = sh([*_git(repo), "rev-parse", "refs/update-apply"],
               timeout=8).strip()
     new = full[:7]
     if (len(full) != 40
@@ -11052,8 +11125,8 @@ def update_apply_api(body=None):
                              ", ".join(lost[:5]) +
                              " — move it out of the console folder, then "
                              "press Update again"}
-    r = sh(["git", "-C", repo, "reset", "--hard", full], timeout=60)
-    if sh(["git", "-C", repo, "rev-parse", "--short=7", "HEAD"],
+    r = sh([*_git(repo), "reset", "--hard", full], timeout=60)
+    if sh([*_git(repo), "rev-parse", "--short=7", "HEAD"],
           timeout=8).strip()[:7] != new[:7]:
         return {"error": "reset failed: " + (r[:300] or "unknown")}
     try:
@@ -12877,6 +12950,8 @@ def fr_components(facts):
     add("burn_log", "burn-log.jsonl",
         jr["raw"].encode() if jr else None,
         facts.get("journal_error"))
+    add("fuse_rows", "fuse-rows.txt",
+        *fr_isolated(lambda: fuse_rows_text(facts)))
     add("console_log", "console.log", facts.get("console_log"),
         facts.get("console_log_error"))
     add("last_preview", "last-preview.json", facts.get("last_preview"),
@@ -12897,6 +12972,52 @@ def fr_components(facts):
     add("campaign_stats", "campaign-stats.json", facts.get("campaign"),
         facts.get("campaign_error"), as_json=True)
     return comps
+
+
+def _burned_rows(facts):
+    """{row: (word, time, old)} of this card's confirmed burns. A row written
+    in two steps keeps its last word and the word from before the first."""
+    out = {}
+    for e in ((facts.get("journal") or {}).get("entries") or []):
+        word = e.get("word") if e.get("word") is not None else e.get("new")
+        if e.get("verify") != "OK" or word is None:
+            continue
+        was = out.get(int(e["row"]))
+        out[int(e["row"])] = (int(word), e.get("ts"),
+                              was[2] if was else e.get("old"))
+    return out
+
+
+def fuse_rows_text(facts):
+    """All 512 fuse rows of the card as text: first scan, last scan, burn
+    log, and what each row does."""
+    mine = [d for d in (facts.get("dumps") or {}).get("dumps") or []
+            if d.get("chip_match")]
+    stock, burned = facts.get("stock"), _burned_rows(facts)
+    if not (mine or stock or burned):
+        raise ValueError("no saved scan and no burn of this card")
+    first = stock or (mine[0] if mine else None)
+    last = mine[-1] if mine else first
+    L = ["All 512 fuse rows of this card",
+         f"Card: {facts.get('serial') or NOT_CAPTURED}"]
+    for name, d in (("First scan", first), ("Last scan", last)):
+        words = rowinfo.dump_words(d["dump"]) if d else {}
+        L.append(f"{name}: " + (f"{d['rel']}, {d['dump'].get('started')}, "
+                                f"{len(words)} rows" if d else "none"))
+    L.append(f"Burned rows: {len(burned)}")
+    if any(d and len(rowinfo.dump_words(d["dump"])) < 512
+           for d in (first, last)):
+        L.append('"not read": the scan was made before the console saved all '
+                 "512 rows. Run a new full dump with the driver unloaded.")
+    groups = rowinfo.by_feature(rowinfo.describe(
+        {r: b[0] for r, b in burned.items()},
+        {r: b[2] for r, b in burned.items() if b[2] is not None}))
+    if groups:
+        L += ["", "What was burned"] + [f"  {t}: {rows}"
+                                        for t, rows in groups]
+    return "\n".join(L + [""] + rowinfo.table(
+        rowinfo.dump_words(first["dump"]) if first else {},
+        rowinfo.dump_words(last["dump"]) if last else {}, burned)) + "\n"
 
 
 def _comp_manifest(comps):
@@ -13162,22 +13283,15 @@ def _rr_stock(facts, W):
             feat_rows = [f"- feature decode: {NOT_CAPTURED} — "
                          f"{facts.get('stock_features_error')}"]
         hex_block = ["### Raw row hex (stock appendix)", "```"]
-        rows = (stock["dump"].get("rows") or {})
+        rows = rowinfo.dump_words(stock["dump"])
         _ann = _stock_hex_annotations(rows, jrn.get("entries"))
-        shown = 0
-        for k in sorted(rows, key=lambda x: int(x)):
-            try:
-                w = int(rows[k], 0) if isinstance(rows[k], str) \
-                    else int(rows[k])
-            except (TypeError, ValueError):
-                continue
-            if w not in (0, 0xFFFFFFFF):
-                line = f"row {int(k):3d}: 0x{w:08X}"
-                for a in _ann.get(str(int(k)), []):
-                    line += f"  {a}"
-                hex_block.append(line)
-                shown += 1
-        if not shown:
+        for k in range(512) if rows else ():
+            line = f"row {k:3d}: " + (f"0x{rows[k]:08X}" if k in rows
+                                      else "not read by this scan")
+            for a in _ann.get(str(k), []):
+                line += f"  {a}"
+            hex_block.append(line)
+        if not any(w not in (0, 0xFFFFFFFF) for w in rows.values()):
             hex_block.append(f"(no non-blank rows in the stock dump — or "
                              f"rows dict {NOT_CAPTURED})")
         hex_block.append("```")
@@ -13202,17 +13316,29 @@ def _rr_burn(facts, W):
         # task-172 (174 HIT-2): 'journal' is a banned word in the
         # default-visible report body — plain 'burn log'.
         T.append("The burn log holds no row burns for this card yet.")
+    burned = _burned_rows(facts)
+    info = rowinfo.describe(
+        {r: b[0] for r, b in burned.items()},
+        {r: b[2] for r, b in burned.items() if b[2] is not None})
+    groups = rowinfo.by_feature(info)
+    if groups:
+        T += ["What was burned, by feature:", ""] + [
+            f"- **{t}**: {rows}" for t, rows in groups] + [
+            "", "All 512 rows are listed in `fuse-rows.txt`."]
     for g in jrn.get("passes", []):
         p = "PASS ?" if g["pass"] is None else f"PASS {g['pass']}"
         bid = g["boot_id"] or NOT_CAPTURED
         T.append(f"\n### {p} — boot id: {bid}")
-        T.append("| row | word | old -> new | UTC | boot id | VERIFY |")
-        T.append("|---:|---|---|---|---|---|")
+        T.append("| row | word | old -> new | time | boot id | VERIFY | "
+                 "what it does |")
+        T.append("|---:|---|---|---|---|---|---|")
         for e in g["entries"]:
             T.append(f"| {e['row']} | {_hx(e.get('word'))} | "
                      f"{_hx(e.get('old'))} -> {_hx(e.get('new'))} | "
                      f"{e.get('ts') or '?'} | {e.get('boot_id') or '-'} | "
-                     f"VERIFY {e['verify']} |")
+                     f"VERIFY {e['verify']} | " + (
+                         (info.get(int(e["row"])) or {}).get("text", "-")
+                         if e["verify"] == "OK" else "-") + " |")
             if e.get("note"):
                 T.append(f"\n> row {e['row']} note: {e['note']}")
     O = []
@@ -13934,7 +14060,7 @@ def full_report(bdf=None, chip=None):
                   "features": facts.get("stock_features"),
                   "features_error": facts.get("stock_features_error"),
                   "hex_annotations": _stock_hex_annotations(
-                      ((facts["stock"] or {}).get("dump", {}).get("rows")
+                      (rowinfo.dump_words((facts["stock"] or {}).get("dump"))
                        if facts.get("stock") else None),
                       (facts.get("journal") or {}).get("entries"))
                       if facts.get("stock") else {}},

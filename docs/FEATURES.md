@@ -81,7 +81,8 @@ settings. [Steps and settings](ADVANCED-GUIDE.md#4-run-the-hunt)
 ### Burn queue
 
 The list of changes that will be burned. The console checks it first, reads each
-change back after writing it, and stops at the first mismatch. [Steps](ADVANCED-GUIDE.md#5-burn-the-queue)
+change back after writing it, and stops at the first mismatch. Afterwards the
+guided unlock lists what was burned by feature, and what each row does. [Steps](ADVANCED-GUIDE.md#5-burn-the-queue)
 
 ### Values that are always blocked
 
@@ -108,8 +109,8 @@ before every write. [Steps](ADVANCED-GUIDE.md#6-flash-a-vbios-or-inforom)
 
 ### VBIOS flash
 
-Saves the card's VBIOS, or writes a file you choose, with live progress. Do a
-cold restart afterwards.
+Saves the card's VBIOS, or writes a file you choose. You see the progress, each
+finished step and the result. Do a cold restart afterwards.
 
 ### InfoROM flash
 
@@ -120,7 +121,8 @@ card. The card has no second copy, so a bad write is very hard to repair.
 ### Turn on ECC
 
 **InfoROM patch for ECC** turns on error correction after the A100 conversion.
-It does a test run first. ECC finds memory errors and corrects small ones.
+It does a test run first. ECC finds memory errors and corrects small ones. It is
+on after the next restart; a normal restart is enough.
 
 ### Reset ECC error counters
 
@@ -137,7 +139,8 @@ cards, do one and check it before the next.
 
 The **Drivers** tab loads and unloads the NVIDIA driver. **Blacklist** stops it
 from loading by itself at startup, which helps while you hunt, burn or flash.
-Remove the blacklist when you are done.
+Remove the blacklist when you are done. Both buttons also update the startup
+image, which can take a few minutes. Wait for the message before you restart.
 
 ### BAR resize (memory window)
 
@@ -157,10 +160,10 @@ One table for all GPUs, with live graphs for the card you click:
 - SM and CUDA cores in use
 - Temperature of the core, the hotspot and every memory stack. The hottest stack
   has a red border
-- ECC errors, power, load, memory used and clocks
+- ECC errors, power, load, memory used, P-state and clocks
 
-**Download report** saves one file with the card's factory state and every burn.
-Keep it.
+**Download report** saves one file with the card's factory state, all 512 fuse
+rows and what every burn does. Keep it.
 
 ![GPU Info](images/guide-gpu-info.png)
 
@@ -207,7 +210,8 @@ the card and its power cable.
 
 ### Memory clock
 
-Raises the memory clock in small steps and tests all free memory at each one.
+Raises the memory clock in small steps and tests all free memory at each one. A
+lower clock is set directly, without a test.
 After an error, the normal clock comes back. It first needs **Memory clock
 unlock**, a kernel module that opens the card's lock at every startup. This does
 not use the ROM overrides.
@@ -245,7 +249,7 @@ The first five are buttons at the top of the page.
 | **Support bundle** | Downloads one file for a problem report. It contains serial numbers and names, so [look through it](USER-GUIDE.md#get-help) before you share it |
 | **Activity** | Lists everything the console has done and how it ended |
 | **Cold reboot** | Turns the computer off for at least 60 seconds and on again. The card needs this after a burn or a VBIOS flash |
-| **Update** | Appears when a new version is available. Your scans, backups and settings are kept |
+| **Update** | Appears when a new version is available. Simple mode also shows a notice above the steps. Your scans, backups and settings are kept |
 | **Simple** and **Advanced** | Switch between the guided steps and all tools |
 | Several cards | GPU Info and Overclock show every card. Hunt, burn and flash work on the one card you choose |
 
@@ -301,14 +305,26 @@ flash the A100 VBIOS.
 #### Is a normal restart enough?
 
 Not after a burn or a VBIOS flash. Those need a cold restart, because the card
-keeps its old state until it loses power.
+keeps its old state until it loses power. For ECC, a normal restart is enough.
 
 #### Why is the live fuse view paused?
 
 The NVIDIA driver is using the card. Reading the fuses at the same time could
 hang it. Unload the driver to see them.
 
+#### The ECC patch shows "exit 17, differing objects". Did it fail?
+
+Look at the result above that text. If it says **The ECC setting was written**,
+everything is fine. The InfoROM still had the card's old ID, so the first write
+was refused. The console corrected the ID, wrote it again and read it back.
+
 ### Driver and memory
+
+#### I blacklisted the driver, but it still loads. Why?
+
+Versions before 2.1.2 did not update the startup image. Press
+**Update**, then **Blacklist** once more, and wait for the message before you
+restart.
 
 #### Why does `nvidia-smi` not find my A100?
 

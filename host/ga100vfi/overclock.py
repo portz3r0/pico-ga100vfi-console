@@ -391,16 +391,22 @@ def installed_for():
     return re.findall(r"pci=([0-9a-fA-F:.]+);", _read(CONF))
 
 
-def _early_driver():
-    """True when the startup image carries the NVIDIA driver, None when it
-    cannot be told."""
+def _image_list():
+    """The names of the files in the startup image, None when unreadable."""
     img = "/boot/initrd.img-" + os.uname().release
     for tool, args in (("lsinitramfs", [img]), ("lsinitrd", [])):
         if shutil.which(tool):
             rc, out = _run([tool, *args], 120)
             if rc == 0:
-                return "/nvidia.ko" in out
+                return out
     return None
+
+
+def _early_driver():
+    """True when the startup image carries the NVIDIA driver, None when it
+    cannot be told."""
+    out = _image_list()
+    return None if out is None else "/nvidia.ko" in out
 
 
 def _rebuild_image():
@@ -416,6 +422,25 @@ def _rebuild_image():
     rc, out = _run(cmd, 900)
     return None if rc == 0 else "the startup image was not rebuilt: " \
         + out.strip()[-300:]
+
+
+def sync_image(path, present):
+    """Carry a change of one modprobe.d file into the startup image. Many
+    systems load the driver from there, before the disk is read, so the file
+    alone does nothing. Returns None or an error text."""
+    def has(out):
+        return path.strip("/") in out
+    out = _image_list()
+    if out is not None and "/nvidia.ko" not in out and not has(out):
+        return None             # the driver loads later, from the disk
+    err = _rebuild_image()
+    if err:
+        return err
+    out = _image_list()
+    if out is not None and has(out) != present and \
+            ("/nvidia.ko" in out or not present):
+        return "the startup image was rebuilt but did not take the change"
+    return None
 
 
 def install(cards, log=lambda m: None, watts=POWER_STOCK):
@@ -450,7 +475,9 @@ def install(cards, log=lambda m: None, watts=POWER_STOCK):
                        f'mkdir -p "$DESTDIR{FW_DIR}"\n'
                        f'cp {FW_DIR}/*.bin "$DESTDIR{FW_DIR}/"\n', 0o755)
             if os.path.isdir("/etc/dracut.conf.d"):
-                files = " ".join(sorted(glob.glob(FW_DIR + "/*.bin")))
+                # only the files kept below; dracut reports missing ones
+                files = " ".join(p for p in sorted(glob.glob(FW_DIR + "/*.bin"))
+                                 if os.path.basename(p) in option)
                 _write(DRACUT, f'install_items+=" {files} {CONF} "\n')
             log("Rebuilding the startup image. This can take a few minutes.")
             err = _rebuild_image()
@@ -503,6 +530,8 @@ def read_card(nv, bdf):
            "core_max": nv.num(h, "nvmlDeviceGetMaxClockInfo", 1),
            "core": nv.num(h, "nvmlDeviceGetClockInfo", 1),
            "temp": nv.num(h, "nvmlDeviceGetTemperature", 0)}
+    p = nv.num(h, "nvmlDeviceGetPerformanceState")
+    out["pstate"] = f"P{p}" if p is not None and p < 16 else None
     for k, f in (("power", "nvmlDeviceGetPowerUsage"),
                  ("power_limit", "nvmlDeviceGetPowerManagementLimit"),
                  ("power_default",
@@ -576,7 +605,8 @@ def reset_core(nv, bdf):
 
 def tune_memory(nv, bdf, mult, sweeps, log=lambda m: None):
     """Raise the memory clock one step at a time with a full memory test at
-    each. Any error returns the card to its normal clock."""
+    each. Any error returns the card to its normal clock. A lower clock is
+    set directly, without a test."""
     card = read_card(nv, bdf)
     stock, mem = card["mem_stock"], card["mem"]
     if not mem or not stock:
@@ -586,6 +616,10 @@ def tune_memory(nv, bdf, mult, sweeps, log=lambda m: None):
     if not stock <= mult <= MAX_MULT:
         raise OcError(f"the memory clock must be {stock * MHZ} to "
                       f"{MAX_MULT * MHZ} MHz")
+    if mult < mem["mult"]:
+        set_memory_clock(bdf, mult)
+        log(f"Lowered from {mem['mult'] * MHZ} to {mult * MHZ} MHz")
+        return
     h = nv.card(bdf)
 
     def errors():

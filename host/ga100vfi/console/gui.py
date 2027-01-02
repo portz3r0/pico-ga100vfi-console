@@ -163,6 +163,7 @@ HTML = r"""<!DOCTYPE html>
      touches the border; 'available' is the only accented word (hashes
      stay muted like every other token) */
   #upd-pill { padding: 4px 14px; }
+  #g-update { border-color: var(--accent); } #g-update .mbtnrow { display: flex; align-items: center; gap: 16px; margin: 0; }
   @media (max-width: 700px) { .topbadge { white-space: normal; } .topbar > div { min-width: 0; max-width: 100%; } }
   .updbest { color: var(--accent); font-weight: 600; }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
@@ -230,6 +231,7 @@ HTML = r"""<!DOCTYPE html>
   #dumplist .dumptrow.unreadable { cursor: default; color: var(--fg-subtle); }
 
   table { border-collapse: collapse; width: 100%; }
+  .rcg { margin-top: 10px; } .rcg .rcw { overflow-x: auto; } .rcg .rct { width: auto; } .rcg .rct td { vertical-align: top; } .rcg .rct td:nth-child(2) { min-width: 240px; white-space: normal; }
   th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid var(--border-soft); }
   th { font-size: 10px; color: var(--fg-subtle); text-transform: uppercase; letter-spacing: .08em;
        position: sticky; top: 0; background: #10151d; z-index: 1; }
@@ -576,8 +578,8 @@ HTML = r"""<!DOCTYPE html>
   .gmcell svg { display:block; width:100%; height:44px; margin:4px 0; } .gmcell polyline { fill:none; stroke:var(--gm, var(--accent)); stroke-width:1.5; vector-effect:non-scaling-stroke; }
   .gmecc { display:flex; flex-wrap:wrap; gap:2px 10px; margin-top:5px; font-size:12px; } .gmecc .note { flex-basis:100%; }
   .tb { display:inline-block; min-width:30px; padding:1px 7px; border-radius:4px; text-align:center; font-weight:600; color:#fff; }
-  #gpu-banner .gtab th { white-space:normal; vertical-align:bottom; } #gpu-banner .gtab .gtnone { display:block; white-space:normal; }
-  .stk { display:grid; grid-template-columns:repeat(6,28px); gap:6px; text-align:center; } .stk .tb { padding:1px 0; min-width:0; width:28px; font-size:12px; } .stk .top .tb { outline:2px solid #ff3b30; outline-offset:1px; }
+  #gpu-banner .gtab th { white-space:normal; vertical-align:bottom; } #gpu-banner .gtab :is(th,td) { padding-left:5px; padding-right:5px; } #gpu-banner .gtab .gtnone { display:block; white-space:normal; }
+  .stk { display:grid; grid-template-columns:repeat(6,28px); gap:4px; text-align:center; } .stk .tb { padding:1px 0; min-width:0; width:28px; font-size:12px; } .stk .top .tb { outline:2px solid #ff3b30; outline-offset:1px; }
   .tb.cold { background:#1f5fa8; } .tb.cool { background:#23702f; } .tb.mild { background:#e3b341; color:#1c1500; } .tb.warm { background:#b85000; } .tb.hot { background:#b3261e; }
   .c-load { color:#22d3ee; } .c-mem { color:#e879f9; } .c-pow { color:#eab308; }
   .gtsub { font-size:11.5px; margin-top:2px; } .gmcell .warn, .gmcell .bad { font-size:12px; }
@@ -1042,13 +1044,19 @@ HTML = r"""<!DOCTYPE html>
   .hb-open { color:var(--ok); border-color:var(--ok); } .hb-close { color:var(--accent); border-color:var(--accent); }
   .hb-some { color:#a78bfa; border-color:#a78bfa; } .hb-strong { color:var(--warn); border-color:var(--warn); }
   .hb-unread { color:var(--bad); border-color:var(--bad); }
-  .flive { border:1px solid var(--border); border-radius:6px; padding:10px 12px; margin:8px 0; max-width:760px; }
+  .flive { border:1px solid var(--border); border-radius:6px; padding:12px 14px; margin:10px 0; max-width:760px; background:var(--card); }
+  .fhead { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:baseline; gap:2px 16px; } .fhead b { font-size:14px; } .fhead .note { font-variant-numeric:tabular-nums; }
+  .ftext { margin-top:4px; }
+  .fsteps { list-style:none; margin:10px 0; padding:0; font-size:12.5px; }
+  .fsteps li { display:grid; grid-template-columns:18px minmax(0,1fr) max-content; gap:8px; padding:5px 0; border-top:1px solid var(--border-soft); }
+  .fsteps li:last-child { border-bottom:1px solid var(--border-soft); }
+  .fsteps li > :first-child { color:var(--ok); } .fsteps .now > :first-child { color:var(--accent); } .fsteps .now { font-weight:600; }
+  .fsteps li > :last-child { color:var(--muted-foreground); font-variant-numeric:tabular-nums; font-weight:400; }
   .flive progress { width:100%; height:8px; margin:6px 0; accent-color:var(--accent); }
   .logbox.done { background:none; border:0; padding:0; max-height:none; overflow:visible; font:inherit; color:inherit; white-space:normal; }
   .fdone { border-left:3px solid var(--ok); } .fdone.bad { border-left-color:var(--bad); color:inherit; }
   .fdone dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:8px 0; font-size:12.5px; } .fdone dt { color:var(--muted-foreground); } .fdone dd { margin:0; overflow-wrap:anywhere; }
-  .fdone details pre { min-height:0; max-height:260px; overflow:auto; }
-  .flive pre { margin:6px 0 0; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; min-height:9em; }
+  .flive pre { margin:6px 0 0; font-size:11.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; } .flive details { margin-top:8px; }
   .act-card { width:min(760px,calc(100vw - 24px)); box-sizing:border-box; display:flex; flex-direction:column; max-height:min(760px,calc(100vh - 32px)); }
   .act-head, .act-sub { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:4px 16px; }
   .act-head h3 { margin:0; } .act-sub { margin:6px 0 8px; }
@@ -1102,7 +1110,7 @@ HTML = r"""<!DOCTYPE html>
     <div style="display:flex; align-items:center; gap:10px">
       <span class="topbadge" id="upd-pill" title="console version vs GitHub (checked on load and every 10 min)">version: …</span>
       <button class="topbadge" id="upd-apply" style="display:none;cursor:pointer;border:1px solid var(--border,#555);background:none;color:inherit;font:inherit"
-         title="fetch the GitHub branch, hard-reset this checkout onto it and restart the console (~3 s)">⬆ Update</button>
+         title="Install the new version and restart the console">⬆ Update</button>
       <a class="topbadge" href="#" id="dumpsbtn" style="text-decoration:none"
          title="Browse saved dumps of this or any other card — never shown by default">Saved dumps</a>
       <span class="topbadge" id="modeswitch" role="group" aria-label="console mode">
@@ -1186,6 +1194,7 @@ HTML = r"""<!DOCTYPE html>
          facing top bar keeps only the neutral version chip. Filled by
          updCheck only in the dev_ahead state; hidden otherwise. -->
     <div class="note" id="gdiag-build" style="display:none;margin-top:6px"></div>
+    <div class="card" id="g-update" style="display:none;margin:10px 0" aria-live="polite"></div>
     <div class="card" id="g-window" style="display:none;margin:10px 0" aria-live="polite"></div>
     <div id="gsteps"></div>
   </section>
@@ -2921,7 +2930,7 @@ function g2opBlock() {
     ? `<b class="warn">This is a demo (mock) console — driver changes are real-hardware only.</b>`
     : okAll
       ? `<b class="ok">Driver op finished — the state above refreshed.</b>`
-      : `<b class="warn">The driver op was refused — nothing was changed.</b>`;
+      : `<b class="warn">The driver change did not finish. The details below say why.</b>`;
   return `<div style="margin-top:8px">${line}${techRaw(raw)}</div>`;
 }
 
@@ -3591,30 +3600,98 @@ async function a100CheckPlan() {
 // as it is printed.
 const FLASH_SAY = {start: "Starting", backup: "Saving a backup", read: "Reading the card",
   clear: "Clearing the old image", write: "Writing the new image", verify: "Checking what was written",
-  written: "Written", test: "Test run, nothing is written", ecc: "Writing the ECC setting", inforom: "Writing the InfoROM"};
-function flashLiveHtml(j) {
-  const ph = j.phases || [], last = ph.length - 1, sec = x => (x < 10 ? x.toFixed(1) : Math.round(x)) + " s";
-  return `<div class="flive"><div><b>${esc(last < 0 ? "Starting" : FLASH_SAY[ph[last].name] || ph[last].name)}</b>` +
-    `<span class="note"> ${j.percent !== null && j.percent !== undefined ? esc(j.percent) + "% · " : ""}${sec(j.elapsed_s || 0)}</span></div>` +
-    `<progress max="100"${j.percent !== null && j.percent !== undefined ? ` value="${esc(j.percent)}"` : ``} aria-label="Flash progress"></progress>` +
-    (last > 0 ? `<div class="note">${ph.slice(0, last).map(p => "✓ " + esc(FLASH_SAY[p.name] || p.name) + " " + sec(p.s)).join(" · ")}</div>` : ``) +
-    `<pre class="mono">${esc(flashClean((j.lines || []).join("\n")).split("\n").slice(-8).join("\n"))}</pre></div>`;
+  written: "Written", test: "Test run", ecc: "Adding the ECC setting", inforom: "Writing the InfoROM"};
+const FLASH_JOB = {vbios: "Flashing the VBIOS", inforom: "Writing the InfoROM", ecc: "Turning on ECC", backup: "Saving a backup"};
+const flashSec = x => (x < 10 ? x.toFixed(1) : Math.round(x)) + " s";
+// the steps of a job in plain words; repeated ones are added up
+function flashSteps(phases) {
+  const out = []; let wrote = false;
+  for (const p of phases || []) {
+    if ((p.name === "start" || p.name === "written") && out.length) continue;
+    const back = wrote && (p.name === "backup" || p.name === "read");
+    const say = back ? "Reading it back" : FLASH_SAY[p.name] || p.name, last = out[out.length - 1];
+    if (last && last.say === say) last.s += p.s || 0; else out.push({say, s: p.s || 0});
+    if (["write", "inforom", "written"].includes(p.name)) wrote = true;
+  }
+  return out;
 }
-// nvflash redraws a text progress bar; the page has its own, so drop those
+function flashList(steps, running) {
+  return `<ol class="fsteps">` + steps.map((p, i) => {
+    const now = running && i === steps.length - 1;
+    return `<li class="${now ? "now" : "done"}"><span aria-hidden="true">${now ? "●" : "✓"}</span><span>${esc(p.say)}</span><span>${now ? "running" : flashSec(p.s)}</span></li>`;
+  }).join("") + `</ol>`;
+}
+function flashTool(raw) {
+  return raw ? `<details class="note"><summary>Output of the flash tool</summary><pre class="mono">${esc(raw)}</pre></details>` : ``;
+}
+function flashLiveHtml(j) {
+  const ph = j.phases || [], pct = j.percent !== null && j.percent !== undefined ? j.percent : null;
+  const test = ph.length > 0 && ph.every(p => p.name === "test"), steps = flashSteps(ph);
+  return `<div class="flive"><div class="fhead"><b>${esc(test ? "Test run" : FLASH_JOB[j.op] || "Working on the card")}</b><span class="note">${pct !== null ? esc(pct) + "% · " : ""}${flashSec(j.elapsed_s || 0)}</span></div>` +
+    `<progress max="100"${pct !== null ? ` value="${esc(pct)}"` : ``} aria-label="Flash progress"></progress>` +
+    flashList(steps.length ? steps : [{say: "Starting", s: 0}], true) +
+    `<div class="${test || j.op === "backup" ? "note" : "warn"}">${test || j.op === "backup" ? "Nothing is written to the card." : "Do not turn the computer off."}</div>` +
+    flashTool(flashClean((j.lines || []).join("\n"))) + `</div>`;
+}
+// Only what changed is replaced: the progress bar keeps moving and an opened
+// output stays open.
+function flashPaint(el, h) {
+  const t = document.createElement("template"); t.innerHTML = h;
+  const old = el.firstElementChild, neu = t.content.firstElementChild;
+  if (!old || old.children.length !== neu.children.length) { el.innerHTML = h; return; }
+  [...neu.children].forEach((n, i) => {
+    const o = old.children[i];
+    if (o.outerHTML === n.outerHTML) return;
+    if (n.tagName === "PROGRESS" && o.tagName === "PROGRESS") {
+      if (n.hasAttribute("value")) o.value = Number(n.getAttribute("value")); else o.removeAttribute("value");
+    } else if (n.tagName === "DETAILS" && o.tagName === "DETAILS") {
+      const a = o.querySelector("pre"), b = n.querySelector("pre");
+      if (a.textContent !== b.textContent) a.textContent = b.textContent;
+    } else o.replaceWith(n);
+  });
+}
+// nvflash redraws a text progress bar; the page has its own, so drop those.
+// The other lines are its answer to an option this version does not have; the
+// console then uses another one.
+const FLASH_NOISE = /^(Command format not recognized|Press 'Enter' to list of the available commands|console read: Bad file descriptor|ERROR: Reading from the keyboard failed)/;
 function flashClean(text) {
   return String(text || "").replace(/\[[=> ]*\]\s*\d{1,3}\s*%/g, "\n").split(/[\r\n]+/)
-    .map(x => x.trimEnd()).filter((x, i, a) => x.trim() && x !== a[i - 1]).join("\n");
+    .map(x => x.trimEnd()).filter(x => x.trim() && !FLASH_NOISE.test(x.trim())).filter((x, i, a) => x !== a[i - 1]).join("\n");
 }
-// The finished view of every flash-tool job: verdict, facts, steps, then the
+// The finished view of every flash-tool job: verdict, steps, facts, then the
 // tool's own text folded away.
 function flashDoneHtml(r) {
-  const ph = r.phases || [], raw = flashClean(r.raw);
-  const facts = (r.facts || []).filter(f => f && f[1]);
-  return `<div class="flive fdone${r.ok ? "" : " bad"}" role="status"><div><b class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✗"} ${esc(r.title)}</b></div>` +
-    (r.text ? `<div class="note">${esc(r.text)}</div>` : ``) +
+  const steps = flashSteps(r.phases), facts = (r.facts || []).filter(f => f && f[1]);
+  return `<div class="flive fdone${r.ok ? "" : " bad"}" role="status"><div class="fhead"><b class="${r.ok ? "ok" : "bad"}">${r.ok ? "✓" : "✗"} ${esc(r.title)}</b>` +
+    (steps.length ? `<span class="note">${flashSec(steps.reduce((n, p) => n + p.s, 0))}</span>` : ``) + `</div>` +
+    (r.text ? `<div class="ftext">${esc(r.text)}</div>` : ``) +
+    (steps.length && r.ok ? flashList(steps, false) : ``) +
     (facts.length ? `<dl>${facts.map(f => `<dt>${esc(f[0])}</dt><dd${f[2] ? ` class="mono"` : ``}>${esc(f[1])}</dd>`).join("")}</dl>` : ``) +
-    (ph.length ? `<div class="note">${ph.map(p => esc(FLASH_SAY[p.name] || p.name) + " " + (p.s < 10 ? p.s.toFixed(1) : Math.round(p.s)) + " s").join(" · ")}</div>` : ``) +
-    (raw ? `<details class="note"><summary>Output of the flash tool</summary><pre class="mono">${esc(raw)}</pre></details>` : ``) + `</div>`;
+    flashTool(flashClean(r.raw)) + `</div>`;
+}
+function vbiosDone(j, file) {
+  return {ok: j.ok, title: j.ok ? "The VBIOS was written" : "The VBIOS flash failed", phases: j.phases,
+    text: j.ok ? "Turn the computer fully off and on again so the card loads the new VBIOS." : (j.error || "The flash tool reported a failure. Read its output before you try again."),
+    facts: [["File", file, 1], ["Backup", j.backup && j.backup.path, 1]], raw: (j.output_tail || "") + pvRaw(j.post_verify)};
+}
+function eccDone(j) {
+  const steps = j.steps || [], again = steps.some(x => x.step === "id-patch-flash");
+  return {ok: j.ok, phases: j.phases,
+    title: j.ok ? (j.dry_run ? "The test run passed" : "The ECC setting was written") : j.dry_run || (steps.length === 1 && steps[0].step === "dry-run") ? "The test run failed" : "The ECC patch failed",
+    text: j.ok ? (j.dry_run ? "Nothing was written. You can turn on ECC now." : "Restart the computer. ECC is on after that; a normal restart is enough.")
+      : (j.error || "Read the output of the flash tool before you try again."),
+    facts: j.ok ? (again ? [["Read back", "Identical to what was written"],
+        ["Card ID", "The InfoROM still had the card's old ID, so the console updated the ID and wrote it again. This is normal after the conversion."]] : [])
+      : steps.map(x => [{"dry-run": "Test run", apply: "Write", "id-patch-flash": "Write with the new ID"}[x.step] || x.step, x.rc === 0 ? "Finished" : "Failed (code " + x.rc + ")"]),
+    raw: steps.map(x => "--- " + (j.ok && again && x.step === "apply" && x.rc !== 0
+      ? "first write: refused because of the old card ID. The next write replaced it, so the error below does not matter"
+      : {"dry-run": "test run", apply: "write", "id-patch-flash": "write with the new card ID"}[x.step] || x.step) + " ---\n" + x.output).join("\n") || j.output_tail};
+}
+// adds the step times of the job that just ended
+async function flashTimes(j, op) {
+  const st = await gget("/api/flash/status");
+  if (j && st && !st.running && st.op === op) j.phases = st.phases;
+  return j;
 }
 function backupDone(j, what) {
   return j.error ? {ok: false, title: `The ${what} backup failed`, text: j.error, raw: j.output_tail}
@@ -3648,7 +3725,7 @@ function flashWatch() {
         for (const id of ["sw-live", "vb-live", "ir-live"]) {
           const el = document.getElementById(id);
           if (el && (id === "sw-live" || (id === "vb-live") === (j.op === "vbios"))) {
-            if (el.__h !== h || !el.firstChild) { el.innerHTML = h; el.__h = h; }
+            if (el.__h !== h || !el.firstChild) { flashPaint(el, h); el.__h = h; }
           }
         }
       }
@@ -3673,7 +3750,7 @@ function flashSeen(j) {
   if (j.running && slot && !A.sw.busy) {
     A.sw.busy = name; A.sw.adopted = slot; G.sig = ""; renderGuide(); flashWatch();
   } else if (!j.running && A.sw.adopted) {
-    A.sw[A.sw.adopted] = j.ok ? {ok: true, output_tail: (j.lines || []).join("\n")}
+    A.sw[A.sw.adopted] = j.ok ? {ok: true, phases: j.phases, output_tail: (j.lines || []).join("\n")}
                               : {error: j.error || "The flash tool reported a failure. Read the output before trying again.", output_tail: (j.lines || []).join("\n")};
     A.sw.adopted = null; A.sw.busy = ""; G.sig = ""; renderGuide();
   }
@@ -3753,8 +3830,10 @@ function swVbFlash() {
             G.sig = ""; renderGuide(); return; }
   A.sw.busy = "flash"; G.sig = ""; renderGuide();
   window.__vbVerdict = j => {
-    window.__vbVerdict = null; A.sw.busy = ""; A.sw.vbRes = j;
+    const rom = window.__guideVbRom ? window.__guideVbRom() : null;
+    window.__vbVerdict = null; A.sw.busy = ""; A.sw.vbRes = j; A.sw.vbFile = rom && rom.path;
     G.sig = ""; renderGuide();
+    flashTimes(j, "vbios").then(() => { G.sig = ""; renderGuide(); });
   };
   window.__vbStarted = false;
   const was = b.disabled; b.disabled = false; b.click();
@@ -3795,7 +3874,7 @@ async function swEccDry() {
   const A = a100();
   A.sw.busy = "dry"; G.sig = ""; renderGuide(); flashWatch();
   const j = await gpost("/api/inforom/ecc", {bdf: guidePlanBdf(), dry_run: true});
-  A.sw.eccDry = j || {error: "no response"};
+  A.sw.eccDry = await flashTimes(j, "ecc") || {error: "The console did not answer. Reload this page."};
   A.sw.busy = ""; G.sig = ""; renderGuide();
 }
 async function swEccApply() {
@@ -3811,7 +3890,7 @@ async function swEccApply() {
   }
   A.sw.busy = "ecc"; G.sig = ""; renderGuide(); flashWatch();
   const j = await gpost("/api/inforom/ecc", {bdf: guidePlanBdf(), confirm: true});
-  A.sw.ecc = j || {error: "no response"};
+  A.sw.ecc = await flashTimes(j, "ecc") || {error: "The console did not answer. Do not turn the computer off; reload this page to see the result."};
   A.sw.busy = ""; G.sig = ""; renderGuide();
 }
 function swPill(st) {
@@ -4126,6 +4205,21 @@ function receiptStash(passN, s) {
 // payloads (journal events, dump totals, reboot status). Exposed on window
 // so the CDP gate can feed it a server-SHAPED canned object and prove the
 // renderer without hardware burns.
+const hexWord = w => "0x" + (w >>> 0).toString(16).padStart(8, "0");
+// burned rows by what they unlock. A row that serves several features is
+// listed once, under the first; the others point to it.
+function receiptGroups(records) {
+  const groups = new Map();
+  const at = k => { if (!groups.has(k)) groups.set(k, {title: GTITLE[k] || (k === "sm_speed" ? "Instruction speed" : "Other rows"), copy: GCOPY[k] || "", rows: [], also: []}); return groups.get(k); };
+  const order = [...RECOMMENDED, "devid", "ecc", ...ENGINE_MEMBERS, "sm_speed", ...OPTIONAL_EXTRAS, ""];
+  const lead = e => { const f = (e.about && e.about.features) || []; return order.find(k => f.includes(k)) || ""; };
+  for (const e of records) {
+    at(lead(e)).rows.push(e);
+    for (const k of (e.about && e.about.features) || []) if (k !== lead(e)) at(k).also.push(e.row);
+  }
+  for (const g of groups.values()) g.rows.sort((a, b) => a.row - b.row);
+  return order.filter(k => groups.has(k)).map(k => groups.get(k));
+}
 function guideReceiptFace(r) {
   const n = (r.records || []).length;
   const was = (r.before === null || r.before === undefined) ? "" : `${r.before} before, `;
@@ -4135,10 +4229,11 @@ function guideReceiptFace(r) {
     `<div>` + (r.cold
       ? `Cores (SMs): ${was}<b>${esc(String(r.after))} now</b>${max}.`
       : `<span class="warn">No cold restart since this burn yet.</span> The new core count shows after it.`) + `</div>` +
-    ((r.features || []).length ? `<div class="note">Selected: ${esc(r.features.join(", "))}</div>` : ``);
-  if (n)
-    h += `<details class="note"><summary>Every row</summary><div class="mono">` + r.records.map(e =>
-      `row ${esc(String(e.row))} word 0x${(((e.word >>> 0)).toString(16))} — VERIFY OK ${esc(String(e.ts || ""))}`).join("<br>") + `</div></details>`;
+    receiptGroups(r.records || []).map(g => `<div class="rcg"><b>${esc(g.title)}</b>` +
+      (g.copy ? `<div class="note">${esc(g.copy)}</div>` : ``) +
+      (g.rows.length ? `<details class="note"><summary>${g.rows.length} row${g.rows.length === 1 ? "" : "s"} burned</summary><div class="rcw"><table class="rct"><tr><th>Row</th><th>What it does</th><th>Value</th><th>Read back</th></tr>` +
+        g.rows.map(e => `<tr><td>${esc(String(e.row))}</td><td>${esc((e.about && e.about.text) || "No description for this row.")}</td><td class="mono">${hexWord(e.word)}</td><td>correct, ${esc(String(e.ts || "").slice(11) || "time unknown")}</td></tr>`).join("") + `</table></div></details>` : ``) +
+      (g.also.length ? `<div class="note">${g.rows.length ? "Also part of" : "Part of"} row ${esc(g.also.join(", "))}, listed above.</div>` : ``) + `</div>`).join("");
   h += `<div class="note">Card ${esc(r.serial || "serial unreadable")} · ${esc(r.bdf || "?")}` +
        (r.date ? ` · cold restart on ${esc(r.date)}` : ``) + `</div>`;
   if ((r.partial || []).length)
@@ -4165,7 +4260,9 @@ function guideReceiptText(r) {
       ` -> after ${r.after} SMs` +
       (r.ceiling === null || r.ceiling === undefined ? "" : ` (ceiling ${r.ceiling})`),
     `server-verified journal records: ${(r.records || []).length} (every listed record VERIFY OK)`,
-    (r.records || []).map(e => `  row ${e.row} word 0x${(e.word >>> 0).toString(16)} VERIFY OK ${e.ts || ""}`).join("\n"),
+    receiptGroups(r.records || []).map(g => g.title + (g.copy ? " - " + g.copy : "") +
+      (g.also.length ? `\n  ${g.rows.length ? "also part of" : "part of"} row ${g.also.join(", ")}` : "") +
+      g.rows.map(e => `\n  row ${e.row} word ${hexWord(e.word)} VERIFY OK ${e.ts || ""}  ${(e.about && e.about.text) || ""}`).join("")).join("\n"),
     `features: ${(r.features || []).join(", ")}`,
     `card: ${r.serial || "serial unreadable"}${r.serial_source ? " (" + r.serial_source + ")" : ""} ${r.bdf || ""}`,
     r.date ? `verified from a real power-off on ${r.date}` : `no cold cycle recorded yet`,
@@ -5274,7 +5371,7 @@ const GUIDE = [
     },
     render(el, s) {
       if (s.busy) {
-        el.innerHTML = `<div class="warn">Working on the driver…</div>`;
+        el.innerHTML = `<div class="warn">Working on the driver… This can take a few minutes. Do not restart the computer yet.</div>`;
         return;
       }
       const who = esc(s.driver.bound || (s.driver.loaded || []).join(" "));
@@ -5868,10 +5965,9 @@ const GUIDE = [
         if (j.ok) return `<div class="ok">${esc(okLine(j))}</div>`;
         return "";
       };
-      const stepsMono = j => (j && (j.steps || []).length)
-        ? `<pre class="mono" style="white-space:pre-wrap;margin:6px 0 0">${esc((j.steps || []).map(x => "── " + x.step + " (rc " + x.rc + ") ──\n" + x.output).join("\n\n"))}</pre>`
-        : "";
-      const live = `<div id="sw-live"></div>`;
+      const card = (j, done) => !j ? `` : j.cancelled ? `<div class="note">Cancelled. Nothing was written.</div>`
+        : j.note && !j.ok && !j.error && !(j.steps || []).length ? `<div class="note">${esc(j.note)}</div>` : flashDoneHtml(done(j));
+      const live = `<div id="sw-live">${flashLiveHtml({op: {flash: "vbios", ecc: "ecc", dry: "ecc"}[A.sw.busy] || "backup", phases: A.sw.busy === "dry" ? [{name: "test", s: 0}] : []})}</div>`;
       const reboot = `<div class="mbtnrow"><button class="btn go" data-gact="coldreboot" type="button">⏻ Cold restart</button></div>`;
       const part = (n, title, st) => `<div style="margin-top:14px"><b>${n}. ${title}</b> ${swPill(st)}</div>`;
       let h = `<div>Your card has the A100 ID but still needs the matching software. Do these parts in order.</div>`;
@@ -5881,8 +5977,7 @@ const GUIDE = [
         `<button class="btn" data-gact="swifr" type="button"${A.sw.busy === "ifr" ? " disabled" : ""}>💾 Save current InfoROM</button>` +
         (st1 === "waiting" ? skip("s1", "I already have both backups") : ``) + `</div>` +
         (A.sw.busy === "vb" || A.sw.busy === "ifr" ? live : ``) +
-        jface(A.sw.vb, j => "VBIOS saved and checked: " + j.path) +
-        jface(A.sw.ifr, j => "InfoROM saved and checked: " + j.path);
+        card(A.sw.vb, j => backupDone(j, "VBIOS")) + card(A.sw.ifr, j => backupDone(j, "InfoROM"));
       const rom = window.__guideVbRom ? window.__guideVbRom() : null;
       const drvBad = G.driver && (((G.driver.loaded || []).length) || G.driver.bound);
       h += part(2, "Flash the A100 VBIOS", st2);
@@ -5897,15 +5992,7 @@ const GUIDE = [
           (rom ? `<span class="mono">${esc(rom.path)}</span>` : `<span class="note">No file chosen yet.</span>`) + `</div>` +
           `<div class="mbtnrow"><button class="btn danger" data-gact="swflash" type="button"${(rom && !A.sw.busy && !drvBad) ? "" : " disabled"}>⚡ Flash this VBIOS</button>` +
           (st2 === "waiting" && !A.sw.busy ? skip("s2", "This card already has the A100 VBIOS") : ``) + `</div>`;
-        if (A.sw.busy === "flash") h += `<div class="warn">Flashing. Do not turn the computer off.</div>` + live;
-        if (A.sw.vbRes) {
-          h += jface(A.sw.vbRes, () => "The flash tool reported success.");
-          if (A.sw.vbRes.backup) h += `<div class="note">Backup used: <span class="mono">${esc(A.sw.vbRes.backup.path)}</span></div>`;
-          if (A.sw.vbRes.output_tail) h += techRaw(flashClean(A.sw.vbRes.output_tail));
-          if (A.sw.vbRes.post_verify) h += `<details class="note"><summary>How the card looks right after the flash</summary>` +
-            `<pre class="mono" style="white-space:pre-wrap;margin:6px 0 0">${esc((A.sw.vbRes.post_verify.lspci || "") + "\n" + (A.sw.vbRes.post_verify.nvidia_smi || ""))}</pre>` +
-            `<div>${esc(A.sw.vbRes.post_verify.note || "")}</div></details>`;
-        }
+        h += A.sw.busy === "flash" ? live : card(A.sw.vbRes, j => vbiosDone(j, A.sw.vbFile));
       }
       h += part(3, "Cold restart, to load the new VBIOS", stR);
       if (!okk(st2)) h += `<div class="note">Comes after the flash.</div>`;
@@ -5918,13 +6005,11 @@ const GUIDE = [
           `<div class="mbtnrow"><button class="btn" data-gact="swdry" type="button"${A.sw.busy === "dry" ? " disabled" : ""}>Test run (writes nothing)</button>` +
           `<button class="btn danger" data-gact="swapply" type="button"${(dryOk && !A.sw.busy) ? "" : " disabled"}${dryOk ? "" : ` title="do the test run first"`}>🔐 Turn on ECC</button>` +
           (st3 === "waiting" ? skip("s3", "ECC is already on") : ``) + `</div>` +
-          jface(A.sw.eccDry, () => "The test run passed. Nothing was written.") + stepsMono(A.sw.eccDry);
-        if (A.sw.busy === "ecc") h += `<div class="warn">Writing the ECC setting. Do not turn the computer off.</div>`;
-        if (A.sw.busy === "ecc" || A.sw.busy === "dry") h += live;
-        h += jface(A.sw.ecc, () => "ECC setting written.") + stepsMono(A.sw.ecc);
+          (A.sw.busy === "ecc" || A.sw.busy === "dry" ? live
+            : A.sw.ecc && !A.sw.ecc.cancelled ? card(A.sw.ecc, eccDone) : card(A.sw.eccDry, eccDone) + card(A.sw.ecc, eccDone));
       }
-      h += `<div style="margin-top:14px"><b>5. Cold restart, to finish</b></div>` +
-        `<div class="note">The ECC setting takes effect after this last restart.</div>` + (okk(st3) ? reboot : ``) + swBarNote();
+      h += `<div style="margin-top:14px"><b>5. Restart, to finish</b></div>` +
+        `<div class="note">ECC turns on with this restart. A normal restart is enough.${okk(st3) ? " The button does a cold one, which works too." : ""}</div>` + (okk(st3) ? reboot : ``) + swBarNote();
       if (G.rebootNote)
         h += `<div class="warn"><b>${esc(G.rebootNote)}</b> — the computer was not turned off.</div>` +
              techRaw(G.rebootRaw || G.rebootNote);
@@ -11752,9 +11837,7 @@ LIVEBOOT = r"""
                             {rom: vbRom.path, confirm: true,
                              protectoff: $("vb-protectoff").checked});
       if (window.__vbVerdict) window.__vbVerdict(j);   // P4b guide observer
-      flashDone("vb-log", "vbios", {ok: j.ok, title: j.ok ? "The VBIOS was written" : "The VBIOS flash failed",
-        text: j.ok ? "Turn the computer fully off and on again so the card loads the new VBIOS." : (j.error || "The flash tool reported a failure. Read its output before you try again."),
-        facts: [["File", vbRom.path, 1], ["Backup", j.backup && j.backup.path, 1]], raw: (j.output_tail || "") + pvRaw(j.post_verify)});
+      flashDone("vb-log", "vbios", vbiosDone(j, vbRom.path));
       vbWarn("");
     } catch (e) {
       const m = "The connection to the console was lost, so the result is not known. Do not turn the computer off; reload this page to see it.";
@@ -11978,7 +12061,7 @@ LIVEBOOT = r"""
       `gpu-unlock patch_inforom.py apply --enable-ecc\n\n` +
       `Backups go to: ${bdir || "console default (state dir /inforom-backups)"}\n\n` +
       `A --dry-run (backup + patch, no write) runs FIRST and the apply\n` +
-      `aborts if it fails. ECC activates at the next COLD BOOT (PSU off),\n` +
+      `aborts if it fails. ECC activates at the next restart of the computer,\n` +
       `verify after with nvidia-smi -q -d ECC.\n\nProceed?`;
   }
   window.__guideEccConfirm = eccConfirmMsg;
@@ -11989,11 +12072,7 @@ LIVEBOOT = r"""
     try {
       const j = await jpost("/api/inforom/ecc",
                             {bdf: irGpu(), backup_dir: bdir, confirm: true});
-      flashDone("ir-log", "ecc", {ok: j.ok,
-        title: j.ok ? (j.dry_run ? "Test run passed, nothing was written" : "The ECC setting was written") : "The ECC patch failed",
-        text: j.ok ? j.note : (j.error || "Read the output of the flash tool before you try again."),
-        facts: (j.steps || []).map(s => ["Step: " + s.step, s.rc === 0 ? "Finished" : "Failed (code " + s.rc + ")"]),
-        raw: (j.steps || []).map(s => "--- " + s.step + " ---\n" + s.output).join("\n")});
+      flashDone("ir-log", "ecc", eccDone(j));
       irWarn("");
     } finally { btn.disabled = false; }
   }
@@ -12071,6 +12150,7 @@ LIVEBOOT = r"""
     renderDrivers();
   });
   twoStep($("drv-blacklist"), "Blacklist nvidia + nouveau", async () => {
+    $("drv-log").textContent = "Updating the startup files. This can take a few minutes. Do not restart the computer yet.";
     const j = await jpost("/api/driver/op", {op: "blacklist", confirm: true});
     $("drv-log").textContent = j.note || j.error || "done";
     renderDrivers();
@@ -12083,6 +12163,7 @@ LIVEBOOT = r"""
     renderDrivers();
   };
   $("drv-unblacklist").onclick = async () => {
+    $("drv-log").textContent = "Updating the startup files. This can take a few minutes. Do not restart the computer yet.";
     const j = await jpost("/api/driver/op", {op: "unblacklist"});
     $("drv-log").textContent = j.note || j.error || "done";
     renderDrivers();
@@ -12122,7 +12203,26 @@ LIVEBOOT = r"""
   // The pill lives in the header (before this script) so parse-time
   // lookup is safe, but every handler re-resolves anyway (the Activity
   // modal lesson: never cache elements across the live-boot boundary).
-  let UPD = null;
+  let UPD = null, updNow = "", updErr = "";
+  // Simple mode: a clear notice above the steps. The button is the one in the
+  // top bar, so there is one way to update.
+  function updBanner() {
+    const el = $("g-update"), j = UPD || {};
+    const busy = !!((G.campaign && (G.campaign.running || G.campaign.window_held)) || (G.flash && G.flash.running));
+    const show = !!(updNow || updErr || (j.update_available && !j.error));
+    uiDisp(el, show ? "" : "none");
+    if (!show) return;
+    const site = /^https:\/\/github\.com\/[\w.\/-]+$/.test(j.url || "") ? j.url.replace(/\.git$/, "") + "/releases/latest" : "";
+    uiPaint("g-update", el, updNow
+      ? `<b>Updating the console…</b><div class="note">This page reloads by itself when it is done. Do not turn the computer off.</div>`
+      : `<div class="bhead"><div><div class="bname">Update available</div><div class="note">A newer version of the console is ready. Your scans, backups and settings are kept.</div></div>` +
+        `<div class="mbtnrow">` + (site ? `<a class="glink" href="${esc(site)}" target="_blank" rel="noopener">What is new</a>` : ``) +
+        `<button class="btn go" id="g-updgo" type="button"${busy ? " disabled" : ""}>Update now</button></div></div>` +
+        (busy ? `<div class="note">You can update once the hunt, burn or flash is finished and the window is closed.</div>` : ``) +
+        (updErr ? `<div class="bad">The update did not start: ${esc(updErr)}</div>` : ``));
+  }
+  $("g-update").addEventListener("click", e => { if (e.target.id === "g-updgo" && !e.target.disabled) $("upd-apply").click(); });
+  setInterval(() => { if (!document.hidden) updBanner(); }, 2000);
   async function updCheck(force) {
     try {
       const j = await jget("/api/update/check" + (force ? "?force=1" : ""));
@@ -12137,7 +12237,8 @@ LIVEBOOT = r"""
     // pins the sentence verbatim — MOVED, never deleted). Advanced keeps
     // the full text. Update-button behavior is untouched.
     const j = UPD;
-    if (!j) return;
+    updBanner();
+    if (!j || updNow) return;
     const p = $("upd-pill"), b = $("upd-apply");
     // 7-char short shas on BOTH sides; hashes stay muted, only the
     // word 'available' carries the accent. Tooltip keeps url+branch
@@ -12172,10 +12273,11 @@ LIVEBOOT = r"""
       p.title = "self-update would rewrite divergent history — " +
         "reconcile manually\n" + tip;
     } else if (j.update_available) {  // real behindness (server-verified)
-      p.innerHTML = "⬆ v " + cur + " → " + rem + " · " +
-        String(j.behind) + " commit" + (j.behind === 1 ? "" : "s") +
-        " <span class=\"updbest\">available</span>";
-      p.title = tip;
+      const from = "v " + cur + " → " + rem + " · " + String(j.behind) +
+        " commit" + (j.behind === 1 ? "" : "s");
+      p.innerHTML = simple ? "<span class=\"updbest\">Update available</span>"
+        : "⬆ " + from + " <span class=\"updbest\">available</span>";
+      p.title = simple ? from.replace(/&amp;/g, "&") + "\n" + tip : tip;
       b.style.display = "";
     } else {
       p.textContent = "v " + cur + " · up to date";
@@ -12185,16 +12287,17 @@ LIVEBOOT = r"""
   window.__updRender = () => renderUpdPill();   // mode-switch re-render hook
   $("upd-apply").onclick = async () => {
     if (!UPD || !UPD.remote) return;
-    if (!confirm("Update the console to " + UPD.remote + " from\n" +
-      UPD.url + " (" + UPD.branch + ")?\n\n" +
-      "The checkout is hard-reset onto the GitHub branch and the service\n" +
-      "restarts itself (~3 s). A running campaign would abort the update;\n" +
-      "burns and flashes are separate and unaffected.")) return;
+    if (!confirm("Update the console now?\n\n" +
+      "It installs version " + UPD.remote.slice(0, 7) + " from\n" + UPD.url + "\n" +
+      "and restarts the console. This page then reloads by itself. Your scans, backups and settings are kept.\n\n" +
+      "If you changed the console's own files, those changes are lost.")) return;
     const b = $("upd-apply"); b.disabled = true;
+    updNow = "1"; updErr = ""; updBanner();
     $("upd-pill").textContent = "updating…";
     try {
       const j = await jpost("/api/update/apply", {});
       if (j.error) {
+        updNow = ""; updErr = j.error; updBanner();
         $("upd-pill").textContent = "update refused: " + j.error;
         b.disabled = false;
         return;
@@ -12211,6 +12314,7 @@ LIVEBOOT = r"""
         } catch (e) { /* mid-restart: keep polling */ }
       }, 2000);
     } catch (e) {
+      updNow = ""; updErr = "the console did not answer. Reload this page and try again"; updBanner();
       $("upd-pill").textContent = "update request failed: " + e;
       b.disabled = false;
     }
@@ -12465,7 +12569,7 @@ LIVEBOOT = r"""
       <div class="bacts stgo"><label>Refresh<select id="gmon-sel"><option value="1000" selected>every second</option><option value="2000">every 2 seconds</option><option value="5000">every 5 seconds</option><option value="10000">every 10 seconds</option><option value="0">off</option></select></label>
         <button class="btn" type="button" id="gmon-clear">Clear graphs</button></div></div></div>
     <div class="card" id="gpu-banner" style="margin-top:12px"><h3>Cards</h3>
-      <div class="gtwrap"><table class="gtab"><thead><tr><th>Card</th><th title="Streaming multiprocessors and CUDA cores in use">SM / CUDA cores</th><th>Core</th><th>Hotspot</th><th title="Temperature of each memory stack. The hottest has a red border.">Memory stacks<div class="stk">${[..."ABCDEF"].map(x => `<span>${x}</span>`).join("")}</div></th><th>ECC errors</th><th>Power / load</th><th>Memory used</th><th>Clocks</th></tr></thead><tbody id="gt-rows"></tbody></table></div>
+      <div class="gtwrap"><table class="gtab"><thead><tr><th>Card</th><th title="Streaming multiprocessors and CUDA cores in use">SM / CUDA cores</th><th>Core</th><th>Hotspot</th><th title="Temperature of each memory stack. The hottest has a red border.">Memory stacks<div class="stk">${[..."ABCDEF"].map(x => `<span>${x}</span>`).join("")}</div></th><th>ECC errors</th><th>Power / load</th><th>Memory used</th><th title="Performance state: P0 is full speed, higher numbers save power. An idle card is usually in P8." style="white-space:nowrap">P-state</th><th>Clocks (MHz)</th></tr></thead><tbody id="gt-rows"></tbody></table></div>
     </div>
     <div class="card" style="margin-top:12px"><h3>Live monitor <span class="note mono" id="gmon-card"></span></h3><div id="gmon"></div></div>
     <div class="card" style="margin-top:12px"><h3>Card details</h3><div id="gt-more"></div></div>
@@ -12490,6 +12594,9 @@ LIVEBOOT = r"""
   const heat = (v, sensor) => STEPS[BANDS[sensor].filter(x => v >= x).length];
   const tBadge = (v, sensor) => v === null || v === undefined || v === "" || isNaN(+v) ? "—"
     : `<span class="tb ${heat(+v, sensor)}" title="Colour changes at ${BANDS[sensor].join("°, ")}°">${Math.round(+v)}°</span>`;
+  // P0 to P2 is working (green), P3 to P7 in between (yellow), P8 and up idle (blue)
+  const pBadge = v => { const m = /^P(\d+)$/.exec(v || ""); return !m ? "—"
+    : `<span class="tb ${+m[1] < 3 ? "cool" : +m[1] < 8 ? "mild" : "cold"}" title="Green: full speed. Yellow: in between. Blue: idle.">${v}</span>`; };
   // null when the driver gives no ECC readings
   function eccOf(n) {
     const g = k => { const x = parseInt(n[k], 10); return isNaN(x) ? 0 : x; }, mode = n["ecc.mode.current"];
@@ -12521,18 +12628,18 @@ LIVEBOOT = r"""
     const n = g.stats;
     const card = `<button class="gtbtn" type="button" data-bdf="${esc(g.bdf)}"><b class="mono">${esc(g.bdf)}</b>` +
       `<span class="gtsub" style="display:block">${esc((g.name || (g.ga100 ? "GA100 card" : "GPU")).replace(/^NVIDIA /, ""))}</span></button>`;
-    if (!n) return [card, "", `<span class="note gtnone">${g.driver ? "no reading" : "driver not loaded"}</span>`, "", "", "", "", "", ""];
+    if (!n) return [card, "", `<span class="note gtnone">${g.driver ? "no reading" : "driver not loaded"}</span>`, "", "", "", "", "", "", ""];
     return [card, g.sm ? `${g.sm} SM<div class="gtsub note">${g.sm * 64} CUDA</div>` : "—", tBadge(n["temperature.gpu"], "core"), tBadge(n["temperature.hotspot"], "hotspot"), stkCell(g.stacks, n["temperature.memory"]), eccCell(n),
       `<span class="c-pow">${gtNum(n["power.draw"], " W")}</span><div class="c-load">${gtNum(n["utilization.gpu"], "%")}</div>`,
-      `<span class="c-mem">` + (+n["memory.used"] / 1024).toFixed(1) + ` GB</span><div class="gtsub note">of ${gtNum(+n["memory.total"] / 1024, " GB")}</div>`,
-      `core ${gtNum(n["clocks.sm"], " MHz")}<div>mem ${gtNum(n["clocks.mem"], " MHz")}</div>`];
+      `<span class="c-mem">` + (+n["memory.used"] / 1024).toFixed(1) + ` GB</span><div class="gtsub note">of ${gtNum(+n["memory.total"] / 1024, " GB")}</div>`, pBadge(n.pstate),
+      `core ${gtNum(n["clocks.sm"])}<div>mem ${gtNum(n["clocks.mem"])}</div>`];
   }
   function gtPaint() {
     const body = $("gt-rows"); if (!body) return;
     const ids = gtList.map(g => g.bdf).join();
     if (body.dataset.ids !== ids) {          // cards came or went: new rows
       body.dataset.ids = ids;
-      body.innerHTML = gtList.map(() => `<tr>${"<td></td>".repeat(9)}</tr>`).join("");
+      body.innerHTML = gtList.map(() => `<tr>${"<td></td>".repeat(10)}</tr>`).join("");
     }
     gtList.forEach((g, i) => {               // otherwise only changed cells
       const tr = body.rows[i]; tr.className = g.bdf === gtShown() ? "on" : "";
@@ -12695,7 +12802,7 @@ LIVEBOOT = r"""
       </div>
       <label class="note" id="oc-allrow" style="display:none;margin-top:12px"><input type="checkbox" id="oc-all"> Use these buttons for every card in the list</label>
       <div class="card" id="oc-job" style="display:none;margin-top:12px" aria-live="polite"></div>
-      <div class="card" id="oc-cards" style="margin-top:12px"><h3>Cards</h3><div class="gtwrap"><table class="gtab"><thead><tr><th>Card</th><th>Core offset</th><th>Core</th><th>Power</th><th>Temp</th><th>Memory clock</th><th>Overrides</th><th>Startup</th></tr></thead><tbody id="oc-rows"></tbody></table></div></div>
+      <div class="card" id="oc-cards" style="margin-top:12px"><h3>Cards</h3><div class="gtwrap"><table class="gtab"><thead><tr><th>Card</th><th>Core offset</th><th>Core</th><th title="Performance state: P0 is full speed, higher numbers save power. An idle card is usually in P8.">P-state</th><th>Power</th><th>Temp</th><th>Memory clock</th><th>Overrides</th><th>Startup</th></tr></thead><tbody id="oc-rows"></tbody></table></div></div>
       <div class="card" style="margin-top:12px"><h3>Recent actions</h3><div class="gtwrap" tabindex="0" role="region" aria-label="Recent actions"><table class="gtab still"><thead><tr><th>Time</th><th>Action</th><th>Result</th><th>Details</th></tr></thead><tbody id="oc-log"></tbody></table></div></div>
     </div>`;
   const OC = {st: null, bdf: "", filled: "", busy: false};
@@ -12828,7 +12935,7 @@ LIVEBOOT = r"""
     $("oc-offset").max = max; $("oc-offset").disabled = lock || max <= 0;
     const pr = c.power_range || [], memOk = !!(m && m.writable);
     uiText($("oc-corenote"), (max > 0 ? `Offset 0 to ${max}. ` : "The offset needs the ROM overrides. ") + `Highest core clock 210 to ${c.core_max || 1410}, or 0 for no limit. Power ${pr[0]} to ${pr[1]} W.`);
-    uiText($("oc-memnote"), memOk ? "Goes up in small steps with a full memory test at each. An error puts the normal clock back. Close programs that use the card first."
+    uiText($("oc-memnote"), memOk ? "A higher clock goes up in small steps with a full memory test at each. An error puts the normal clock back. A lower clock is set directly, without a test. Close programs that use the card first."
       : "Not available: this card's memory clock is locked. See Memory clock unlock above.");
     uiText($("oc-startnote"), "At startup: " + ocStart(c.startup) + ".");
     document.querySelectorAll("#tab-oc [data-oc]").forEach(b => {
@@ -12840,18 +12947,26 @@ LIVEBOOT = r"""
     uiPaint("oc-job", $("oc-job"), !job.op ? "" : `<b class="${job.running ? "warn" : job.ok ? "ok" : "bad"}">${esc(OCSAY[job.op] || job.op)}: ${job.running ? "working…" : job.ok ? "done" : "not done"}</b>` +
       (job.error ? `<div class="bad">${esc(job.error)}</div>` : "") + (job.lines || []).map(l => `<div class="note">${esc(l)}</div>`).join("")); uiDisp($("oc-job"), job.op ? "" : "none");
     uiPaint("oc-rows", $("oc-rows"), ocCards().map(x => `<tr class="${x.bdf === c.bdf ? "on" : ""}" data-bdf="${esc(x.bdf)}"><td><button class="gtbtn" type="button"><b class="mono">${esc(x.bdf)}</b> ${esc((x.name || "").replace(/^NVIDIA /, ""))}</button></td>` +
-      `<td>${x.offset ? (x.offset.cur > 0 ? "+" : "") + x.offset.cur + " MHz" : "—"}</td><td>${un(x.core, " MHz")}</td><td>${un(x.power, "")} / ${un(x.power_limit, " W")}</td><td>${tBadge(x.temp, "core")}</td><td>${x.mem ? x.mem.mhz + " MHz" + (x.mem.writable ? "" : " (locked)") : "—"}</td>` +
+      `<td>${x.offset ? (x.offset.cur > 0 ? "+" : "") + x.offset.cur + " MHz" : "—"}</td><td>${un(x.core, " MHz")}</td><td>${pBadge(x.pstate)}</td><td>${un(x.power, "")} / ${un(x.power_limit, " W")}</td><td>${tBadge(x.temp, "core")}</td><td>${x.mem ? x.mem.mhz + " MHz" + (x.mem.writable ? "" : " (locked)") : "—"}</td>` +
       `<td>${!x.supported ? "other VBIOS" : x.driver_old && x.overrides !== "on" ? "driver too old" : {on: "active", waiting: "after restart", off: "not installed"}[x.overrides]}</td><td>${esc(ocStart(x.startup))}</td></tr>`).join(""));
     const OCW = {offset: v => `offset ${v > 0 ? "+" : ""}${v} MHz`, clock: v => +v ? `highest clock ${v} MHz` : "no clock limit", power: v => `${v} W`, mult: v => `memory ${v * s.mhz} MHz`,
       sweeps: v => `${v} memory ${v === 1 ? "test" : "tests"}`, watts: v => `up to ${v} W`, kind: v => STK[v] ? STK[v][0].toLowerCase() : v, minutes: v => stTime(v), bdf: v => v === "all" ? "every card" : v, name: v => `preset ${v}`};
     const OCF = {core: ["offset", "clock", "power"], memory: ["mult", "sweeps"], stress: ["kind", "minutes"], overrides_install: ["watts"]};
-    uiPaint("oc-log", $("oc-log"), (s.log || []).slice().reverse().map(e => { const w = e.with || {}, keys = (OCF[e.op] || []).concat(ocCards().length > 1 ? "bdf" : [], "name").filter(k => w[k] !== undefined && w[k] !== null), text = keys.map(k => OCW[k](w[k])).join(", "), lines = e.lines || [];
+    uiPaint("oc-log", $("oc-log"), (s.log || []).slice().reverse().map(e => { const w = e.with || {}, keys = (OCF[e.op] || []).concat(ocCards().length > 1 ? "bdf" : [], "name").filter(k => w[k] !== undefined && w[k] !== null && (k !== "sweeps" || (e.lines || []).some(l => /^Testing|failed/.test(l)))), text = keys.map(k => OCW[k](w[k])).join(", "), lines = e.lines || [];
       return `<tr><td class="note">${esc((e.t || "").replace("T", " ").slice(0, 16))}</td><td>${esc(OCSAY[e.op] || e.op)}</td><td><span class="slv ${e.error ? "e" : "g"}">${e.error ? "Not done" : "Done"}</span></td><td class="wide">${lines.length ? `<details><summary>${esc(text || "Show messages")}</summary><div class="note" style="margin-top:4px">${lines.map(l => `<div>${esc(l)}</div>`).join("")}</div></details>` : esc(text)}${e.error ? `<div class="bad">${esc(e.error)}</div>` : ""}</td></tr>`; }).join("") || `<tr><td colspan="4" class="note">Nothing yet.</td></tr>`);
   }
   async function ocPoll() {
     if (OC.polling) return; OC.polling = true;
     try { const j = await gget("/api/oc"); if (j && j.cards) { OC.st = j; ocPaint(); } } finally { OC.polling = false; }
   }
+  // going down is applied directly, going up is tested at every step
+  const ocMemAsk = (who, mult, bdf) => {
+    const now = ocCards().filter(x => x.mem && (bdf === "all" || x.bdf === bdf)).map(x => x.mem.mult), to = mult * OC.st.mhz;
+    const down = now.some(m => mult < m), up = now.some(m => mult > m), risk = "Too high a clock can still crash the card; a cold restart clears it.";
+    return down && !now.some(m => mult >= m) ? `Lower the memory clock of ${who} to ${to} MHz?\n\nIt is set directly, without a test.`
+      : down ? `Set the memory clock of ${who} to ${to} MHz?\n\nCards that go down are set directly. The others are tested. ${risk}`
+      : up ? `Raise the memory clock of ${who} to ${to} MHz?\n\nEach step is tested. ${risk}`
+      : `Test the memory of ${who} at ${to} MHz?\n\nThe clock stays the same.`; };
   const ocVals = () => ({offset: +$("oc-offset").value, clock: +$("oc-clock").value, power: +$("oc-power").value, mult: +$("oc-mult").value});
   async function ocDo(op, extra) {
     const c = ocCard(), n = ocCards().length, all = n > 1 && $("oc-all").checked, who = all ? `all ${n} cards` : c.bdf, v = ocVals();
@@ -12861,7 +12976,7 @@ LIVEBOOT = r"""
     if (op === "overrides_install") body.watts = +$("oc-watts").value;
     if (op === "memory") Object.assign(body, {mult: v.mult, sweeps: +$("oc-sweeps").value});
     const ask = {core: `Apply to ${who}?\n\nCore offset +${v.offset} MHz, ${v.clock ? "highest core clock " + v.clock + " MHz" : "no core clock limit"}, power limit ${v.power} W.\n\nToo high an offset can crash the card. A restart clears it.${v.power > 300 ? "\n\nMore than 300 W makes the card and its power cable run hotter. Watch the temperatures." : ""}`,
-      memory: `Raise the memory clock of ${who} to ${v.mult * OC.st.mhz} MHz?\n\nEach step is tested. Too high a clock can still crash the card; a cold restart clears it.`,
+      memory: ocMemAsk(who, v.mult, body.bdf),
       overrides_install: `Install the ROM overrides for every supported card?\n\nHighest power limit: ${body.watts} W. The limit in use stays as it is until you change it under Core and power.\n\nThis adds driver option files and rebuilds the startup image, which can take a few minutes. They start working when the driver next loads.`,
       overrides_remove: "Remove the ROM overrides?\n\nThe core offset is no longer available after the driver next loads.",
       memlock_install: "Install the memory clock unlock?\n\nThis downloads about 200 MB, builds a kernel module and adds a step to the startup job. nvidia-smi is also changed to show the real memory clock. It starts working after a cold restart.\n\nIf the computer stops during that startup, the next one skips this step.",

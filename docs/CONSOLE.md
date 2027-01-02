@@ -70,7 +70,7 @@ Each has its own remove or turn-off button.
 
 | Option | Adds |
 |---|---|
-| Blacklist | A file in `/etc/modprobe.d` |
+| Blacklist | A file in `/etc/modprobe.d`; the startup image is rebuilt if it loads the driver |
 | Memory window startup job | `ga100-memory-window.service` and `/usr/local/sbin/ga100-memory-window` |
 | ROM overrides | A driver option file and records in `/lib/firmware/nvidia`; the startup image is rebuilt |
 | Apply at every startup | A startup service and the saved settings |
@@ -137,6 +137,7 @@ rest still arrives.
 | `computer.txt` | Linux version, mainboard and BIOS version, PCI devices, address space, link errors |
 | `driver.txt` | Modules, driver options, startup jobs, ROM override records, full `nvidia-smi -q` |
 | `system-log/` | Warnings, GPU and driver messages, and console messages of this startup and the two before it |
+| `fuse-rows.txt` | All 512 fuse rows of the current card: first scan, last scan, burned value and what each row does. Also in the full report |
 | `dumps/` | The stock scan of each card in the computer and the five newest scans |
 | `burn-log.jsonl`, `campaign.log`, `last-*.json` | Burn, hunt and check history |
 | `overclock*.json` | Current settings, presets, actions, benchmark and stress test results |

@@ -142,6 +142,10 @@ go on and flash the A100 VBIOS.
    Link Speed** or **PCIe Slot Speed**.
 3. Set it to **Gen1**, then save and exit.
 
+On HPE ProLiant servers the setting is **Power Management** > **Advanced Power
+Options** > **Maximum PCI Express Speed**. Do not use **Intel DMI Link
+Frequency** in the same list: it does not change the speed of the slot.
+
 Leave it at Gen1 until the A100 conversion is finished. Part 4 tells you when to
 change it back.
 
@@ -253,6 +257,9 @@ button.
 
 ![The receipt of a finished unlock](images/guide-receipt.png)
 
+The receipt groups the burned rows by what they unlock. Open a group to see what
+each row does.
+
 Check that the number of cores matches your plan. Then press **Save full
 report** and keep a copy on another computer.
 
@@ -282,11 +289,18 @@ Do the five parts in order. Each one opens when the one before it is done.
 3. **Cold restart.** The card uses its new VBIOS only after losing power.
 4. **Turn on ECC.** Press **Test run** first. When it passes, press **Turn on
    ECC**.
-5. **Cold restart** once more.
+5. **Restart** to finish. A normal restart is enough for ECC.
+
+While a part is running, a card shows the progress and each finished step. When
+it is done, it shows the result and where the backup is. The text of the flash
+tool is folded away under **Output of the flash tool**.
 
 **Set the link speed back.** The card is now an A100. Open the computer's BIOS
-settings and change the PCIe link speed from Gen1 to **Auto** or **Gen4**. At
+settings and change the PCIe link speed from Gen1 to **Auto**, **Gen4** or **Maximum
+Supported**, whichever it offers. At
 Gen1 the card works, but data moves to and from it much more slowly.
+After changing it, do a cold restart instead of a normal one, so that the card
+starts fresh at the new speed.
 
 ---
 
@@ -332,7 +346,8 @@ stay usable.
 
 ### Load the driver
 
-1. If **Blacklist** says active, press **Remove blacklist**.
+1. If **Blacklist** says active, press **Remove blacklist** and wait for the
+   message. It can take a few minutes.
 2. Press **Load nvidia**.
 
 ![The Drivers tab with a working card and a 32 GB window](images/guide-drivers.png)
@@ -350,6 +365,9 @@ yellow and orange to red (hot).
 **SM / CUDA cores** shows how many of each the card has in use.
 **Memory stacks** shows the temperature of each memory stack, A to F. The hottest
 has a red border. A stack marked *off* is not in use on that card.
+**P-state** is the card's performance state. P0 is full speed. An idle card drops
+to a higher number, usually P8, to save power. Green is full speed, yellow is in
+between and blue is idle.
 
 ![GPU Info](images/guide-gpu-info.png)
 
@@ -440,7 +458,8 @@ choose 300 W and restart.
 3. Close programs that use the card.
 4. Choose a target slightly above 1512 MHz and press **Test and apply**.
 
-The clock rises in small steps, and each step tests all free memory. After an
+A lower clock is set directly, without a test. A higher clock
+rises in small steps, and each step tests all free memory. After an
 error, the normal clock is put back. The card that was tested reached
 1809 MHz. Yours may reach more or less.
 
@@ -480,12 +499,18 @@ hidden, but read a downloaded log before you share it.
 | What you see | What to do |
 |---|---|
 | The page does not open | Wait a minute after a restart. Then run `sudo systemctl status ga100-fuse-console` |
+| "update check failed", and the tooltip mentions "dubious ownership" or `safe.directory` | Fixed in 2.1.2, but an older version needs help to get there. [Do this once](#update-the-console) |
 | No card found | Turn the computer off and reseat the card and its power cables |
 | The card is not found after the burn | [Set the PCIe link speed to Gen1](#set-the-pcie-link-speed-to-gen1), then do a cold restart |
 | No Pico found | Use a USB cable that carries data, then try another port |
 | The card is not accepting fuse reads | Shut the computer down, switch the power supply off for a minute, then start again without loading the driver. A normal restart is not enough |
+| The settings the card is using do not match its fuses (before 2.1.2: "FF/live mismatch") | The card was not fully powered off since the last hunt or burn. Shut the computer down, switch the power supply off for a minute, start again and check the plan before you start a hunt. If it comes back right after that, send a [support bundle](#get-help) |
 | Most shots are not reaching the card | Check the four wires, ground first. With a jig, turn the computer off and check that every pin touches its point |
 | The computer crashes during the hunt, for example with "GHES: Fatal hardware error" | Press **Update** first: before 2.1.1 was updated on 1 January 2027, the console did not turn off the motherboard's PCIe error reports. Then do a cold restart and start the hunt again. If it still crashes, send a [support bundle](#get-help) |
+| "An earlier burn of row … was interrupted", but it was another card | Press **Update**. Versions before 2.1.2 could show this for a burn that had succeeded on a different card |
+| "Run Check queue first" when you start the burn | A check is valid for five minutes. Press **Check queue** again, then burn |
+| The driver loads at startup although it is blacklisted | Press **Update**, then **Blacklist** once more, and wait for the message. Versions before 2.1.2 did not update the startup image |
+| "Flash not verified: exit 17, differing objects" in the output of the ECC patch | Harmless if the result says **The ECC setting was written**. The InfoROM still had the card's old ID, so the console corrected the ID and wrote it again |
 | The hunt keeps failing | Check that the fan is running, let the card cool, do a cold restart and start the hunt again |
 | The window closed before the burn | Run the hunt again. Your plan is kept |
 | A burn stopped partway | Do not repeat it by hand. The changes already made are listed, and the rest stay in the plan. Open a new window and continue |
@@ -503,14 +528,32 @@ hidden, but read a downloaded log before you share it.
 3. Open a [new issue](https://github.com/portz3r0/pico-ga100vfi-console/issues),
    describe what you did and what happened, and attach the file.
 
-The file holds the console and system logs, card scans, hunt and burn history,
+The file holds the console and system logs, card scans, a list of all 512 fuse
+rows with their meaning, hunt and burn history,
 overclock and test results, and details of the driver and the computer. Known
 passwords, wallets and tokens are hidden. It still contains serial numbers, the
 computer's name and user names. An issue is public, so look through the file
 before you attach it.
 
-**Updating.** When a new version is available, an **Update** button appears at
-the top of the page. Do not update during a hunt, burn or flash.
+### Update the console
+
+When a new version is available, **Simple** mode shows **Update available** above
+the steps, and an **Update** button appears at the top of the page. Press it and
+wait for the page to reload. Your scans, backups and settings are kept. The
+update does not start during a hunt, burn or flash.
+
+**From 2.1.1 or older: "update check failed".** If the tooltip mentions "dubious
+ownership", the old version cannot update itself yet. Run this once in the folder
+you installed the console from:
+
+```sh
+cd pico-ga100vfi-console
+sudo git config --system --add safe.directory "$PWD"
+```
+
+Reload the page after a minute and press **Update**. Use `--system`, not the
+`--global` from the tooltip: the service does not read that one. Version 2.1.2 and
+newer do not need this.
 
 ## Words used in this guide
 

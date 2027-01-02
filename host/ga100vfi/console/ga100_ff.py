@@ -730,17 +730,28 @@ class Snapshot:
                     "A100 PCI identity does not match either decoded DEVID field")
         # FF-to-live agreement is checked before writing: a broad/bad glitch must
         # not turn a corrupt live option into an apparently promising unlock.
+        differ = []
         for spec in READ_FIELDS:
             if spec.register:
                 require(spec.name in self.registers, f"Missing option readout: {spec.name}")
-                require(get_field(self.blocks, spec) == self.registers[spec.name],
-                        f"FF/live mismatch for {spec.name}; refusing this mapping/state")
+                differ.append((spec.name, get_field(self.blocks, spec),
+                               self.registers[spec.name]))
+        differ.append(("gen4", get_field(self.blocks, FIELDS["gen4"]),
+                       self.registers["pcie_magic_d"] >> 25 & 1))
+        differ = [f"{name}: fuses {burned:#x}, in use {live:#x}"
+                  for name, burned, live in differ if burned != live]
+        require(not differ,
+                "The settings the card is using do not match its fuses ("
+                + "; ".join(differ[:4])
+                + (f"; and {len(differ) - 4} more" if len(differ) > 4 else "")
+                + "). This is normal after a hunt shot or a burn. Shut the "
+                "computer down, switch the power supply off for a minute, "
+                "start again and check the plan before you start a hunt")
+        for spec in READ_FIELDS:
             if spec.defect_slices:
                 raw = physical_defect(self.rows, spec)
                 require(self.registers.get(spec.name + "_defective") == raw,
                         f"Physical/live defect mismatch for {spec.name}")
-        require(get_field(self.blocks, FIELDS["gen4"]) ==
-                ((self.registers["pcie_magic_d"] >> 25) & 1), "Gen4 FF/live mismatch")
         require(self.registers["gen3"] in (0, 1), "Invalid Gen3 restriction readout")
         require(0 <= self.registers["nvlink_cp"] <= 7, "Invalid NVLink CP readout")
         for name in CP_REGISTERS:

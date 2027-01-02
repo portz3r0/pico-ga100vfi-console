@@ -220,11 +220,17 @@ message about protected regions.
 | Button | What it does |
 |---|---|
 | **Save current InfoROM** | Makes a backup |
-| **InfoROM patch for ECC** | Turns ECC on. It does a test run first and stops if that fails. Do a cold restart afterwards |
+| **InfoROM patch for ECC** | Turns ECC on. It does a test run first and stops if that fails. Restart the computer afterwards; a normal restart is enough |
 | **Reset ECC error counters** | Clears the lifetime error counters. It does not repair memory. The driver must be unloaded. It saves a backup, writes the InfoROM twice and reads it back each time. Restart the computer afterwards |
 | **Flash selected InfoROM** | Writes a file you chose, usually a backup of the same card |
 
 Do the cold restart after a VBIOS flash before you turn on ECC.
+
+Each job ends with a result card: whether it worked, the time of each step, the
+file and the backup. The text of the flash tool is folded away below it. In the
+ECC patch, *exit 17, differing objects* can appear there for the first write.
+That is normal after the conversion, as long as the result says **The ECC
+setting was written**.
 
 **patch ids on mismatch** is needed only when you restore a backup that was made
 before the card became an A100. It changes the ID in a copy. Your backup file
