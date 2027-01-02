@@ -526,7 +526,8 @@ hidden, but read a downloaded log before you share it.
 2. Press **Support bundle** at the top of the page. It can take half a
    minute and changes nothing.
 3. Open a [new issue](https://github.com/portz3r0/pico-ga100vfi-console/issues),
-   describe what you did and what happened, and attach the file.
+   describe what you did and what happened, give the version and build from the
+   top of the page, and attach the file.
 
 The file holds the console and system logs, card scans, a list of all 512 fuse
 rows with their meaning, hunt and burn history,
@@ -536,6 +537,10 @@ computer's name and user names. An issue is public, so look through the file
 before you attach it.
 
 ### Update the console
+
+The top of the page always shows the **version** and the **build** you are running,
+and whether an update is available. An improved release can keep its version number.
+The build then changes, and the console still offers you the update.
 
 When a new version is available, **Simple** mode shows **Update available** above
 the steps, and an **Update** button appears at the top of the page. Press it and

@@ -12209,13 +12209,13 @@ LIVEBOOT = r"""
   function updBanner() {
     const el = $("g-update"), j = UPD || {};
     const busy = !!((G.campaign && (G.campaign.running || G.campaign.window_held)) || (G.flash && G.flash.running));
-    const show = !!(updNow || updErr || (j.update_available && !j.error));
+    const show = !!(updNow || updErr || (j.update_available && !j.error && j.status !== "diverged"));
     uiDisp(el, show ? "" : "none");
     if (!show) return;
     const site = /^https:\/\/github\.com\/[\w.\/-]+$/.test(j.url || "") ? j.url.replace(/\.git$/, "") + "/releases/latest" : "";
     uiPaint("g-update", el, updNow
       ? `<b>Updating the console…</b><div class="note">This page reloads by itself when it is done. Do not turn the computer off.</div>`
-      : `<div class="bhead"><div><div class="bname">Update available</div><div class="note">A newer version of the console is ready. Your scans, backups and settings are kept.</div></div>` +
+      : `<div class="bhead"><div><div class="bname">Update available</div><div class="note">${j.remote_version ? `Version ${esc(j.remote_version)}, build ${esc((j.remote || "").slice(0, 7))} is ready.` : "A newer version of the console is ready."} Your scans, backups and settings are kept.</div></div>` +
         `<div class="mbtnrow">` + (site ? `<a class="glink" href="${esc(site)}" target="_blank" rel="noopener">What is new</a>` : ``) +
         `<button class="btn go" id="g-updgo" type="button"${busy ? " disabled" : ""}>Update now</button></div></div>` +
         (busy ? `<div class="note">You can update once the hunt, burn or flash is finished and the window is closed.</div>` : ``) +
@@ -12251,36 +12251,31 @@ LIVEBOOT = r"""
     if (gd) gd.style.display = "none";
     b.style.display = "none";
     p.className = "topbadge";
-    if (j.error) {                    // unreachable || unknown_diff:
-      p.textContent = "v " + cur + " · update check failed";
-      p.title = tip + "\n" + j.error; // today's failure face
+    // version and build are always visible; what they mean follows
+    const have = "Version " + esc(j.version || "?") + " · build " + cur;
+    const next = (j.remote_version ? esc(j.remote_version) + ", " : "") + "build " + rem;
+    if (j.error) {                    // unreachable || unknown_diff
+      p.innerHTML = have + " · update check failed";
+      p.title = tip + "\n" + j.error;
     } else if (j.status === "dev_ahead") {
       const dev = "development build · " + j.ahead +
         " changes newer than the last release — the update button is disabled";
-      if (simple) {
-        p.textContent = "v " + cur;
-        p.title = tip + "\n" + dev;   // internals behind title=
-      } else {
-        p.textContent = "v " + cur + " · " + dev;
-        p.title = tip;                // no apply: it would downgrade
-      }
+      p.innerHTML = have + (simple ? "" : " · newer than the public release");
+      p.title = tip + "\n" + dev;     // no apply: it would downgrade
       // the sentence stays VISIBLE somewhere default-facing: the guide's
       // diagnostics line (Simple pane).
       if (gd) { gd.textContent = "diagnostics: " + dev; gd.style.display = ""; }
     } else if (j.status === "diverged") {
-      p.innerHTML = "⚠ v " + cur + " ↕ " + rem + " · diverged (↓" +
-        String(j.behind) + " ↑" + String(j.ahead) + ")";
-      p.title = "self-update would rewrite divergent history — " +
-        "reconcile manually\n" + tip;
+      p.innerHTML = have + " · test build, cannot update itself";
+      p.title = "The public release is " + next.replace(/&amp;/g, "&") + ". This build has " + j.ahead +
+        " changes that are not in it, and lacks " + j.behind +
+        " that are. It has to be updated by hand.\n" + tip;
     } else if (j.update_available) {  // real behindness (server-verified)
-      const from = "v " + cur + " → " + rem + " · " + String(j.behind) +
-        " commit" + (j.behind === 1 ? "" : "s");
-      p.innerHTML = simple ? "<span class=\"updbest\">Update available</span>"
-        : "⬆ " + from + " <span class=\"updbest\">available</span>";
-      p.title = simple ? from.replace(/&amp;/g, "&") + "\n" + tip : tip;
+      p.innerHTML = have + " · <span class=\"updbest\">update available</span>";
+      p.title = "New: " + next.replace(/&amp;/g, "&") + "\n" + tip;
       b.style.display = "";
     } else {
-      p.textContent = "v " + cur + " · up to date";
+      p.innerHTML = have + " · up to date";
       p.title = tip;
     }
   }
@@ -12288,7 +12283,7 @@ LIVEBOOT = r"""
   $("upd-apply").onclick = async () => {
     if (!UPD || !UPD.remote) return;
     if (!confirm("Update the console now?\n\n" +
-      "It installs version " + UPD.remote.slice(0, 7) + " from\n" + UPD.url + "\n" +
+      "It installs " + (UPD.remote_version ? "version " + UPD.remote_version + ", " : "") + "build " + UPD.remote.slice(0, 7) + ", from\n" + UPD.url + "\n" +
       "and restarts the console. This page then reloads by itself. Your scans, backups and settings are kept.\n\n" +
       "If you changed the console's own files, those changes are lost.")) return;
     const b = $("upd-apply"); b.disabled = true;

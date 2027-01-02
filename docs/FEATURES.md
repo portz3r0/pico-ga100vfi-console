@@ -249,6 +249,7 @@ The first five are buttons at the top of the page.
 | **Support bundle** | Downloads one file for a problem report. It contains serial numbers and names, so [look through it](USER-GUIDE.md#get-help) before you share it |
 | **Activity** | Lists everything the console has done and how it ended |
 | **Cold reboot** | Turns the computer off for at least 60 seconds and on again. The card needs this after a burn or a VBIOS flash |
+| **Version** and **build** | Show what you are running and whether it is up to date. A release can be improved without a new version number, so the build tells two copies apart. Give both when you ask for help |
 | **Update** | Appears when a new version is available. Simple mode also shows a notice above the steps. Your scans, backups and settings are kept |
 | **Simple** and **Advanced** | Switch between the guided steps and all tools |
 | Several cards | GPU Info and Overclock show every card. Hunt, burn and flash work on the one card you choose |

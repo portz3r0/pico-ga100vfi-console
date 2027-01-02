@@ -11025,6 +11025,15 @@ def update_check_api(force=False):
                "status": "unreachable",
                "error": "cannot reach " + url + " (" + br +
                         ") from this host: " + (out[:160] or "no output")}
+    res["version"] = version_info()["version"]
+    if res["status"] == "up_to_date":
+        res["remote_version"] = res["version"]
+    elif res.get("behind") is not None:
+        # refs/update-check was proven above to hold the public commit
+        m = re.search(r'^VERSION = "([\w.-]+)"', sh(
+            [*_git(repo), "show",
+             "refs/update-check:host/ga100vfi/version.py"], timeout=8) or "", re.M)
+        res["remote_version"] = m.group(1) if m else None
     UPDATE["ts"], UPDATE["res"] = now, res
     return res
 
